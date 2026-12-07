@@ -1,11 +1,12 @@
 [toolchain]
+anchor_version = "1.1.2"
 
 [features]
 resolution = true
 skip-lint = false
 
 [programs.devnet]
-vault = "7qj1jjrPrj9FuT1rmgtCGV9yKA7PgqEvaXYf89DvXiZR"
+vault = "Gp2QvxdGoYn5D4EY3ratHC6F4xEtJs46J3QxKTipztSQ"
 
 [provider]
 cluster = "devnet"

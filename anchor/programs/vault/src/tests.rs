@@ -1,170 +1,186 @@
-#[cfg(test)]
 mod tests {
+    use crate::constants::{USDC_MINT, WSOL_MINT};
     use crate::ID as PROGRAM_ID;
+    use anchor_lang::solana_program::{program_option::COption, program_pack::Pack};
     use anchor_lang::system_program;
+    use anchor_lang::AccountDeserialize;
+    use anchor_lang::{InstructionData, ToAccountMetas};
+    use anchor_spl::token::spl_token;
     use litesvm::LiteSVM;
+    use solana_sdk::account::Account;
     use solana_sdk::{
-        instruction::{AccountMeta, Instruction},
+        instruction::Instruction,
         pubkey::Pubkey,
         signature::Keypair,
         signer::Signer,
         transaction::Transaction,
     };
+    use spl_token::state::{Account as SplAccount, AccountState, Mint};
 
     const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
 
-    fn get_vault_pda(signer: &Pubkey) -> (Pubkey, u8) {
-        Pubkey::find_program_address(&[b"vault", signer.as_ref()], &PROGRAM_ID)
-    }
+    fn create_mint(svm: &mut LiteSVM, mint_pubkey: Pubkey, decimals: u8) {
+        let mint = Mint {
+            mint_authority: COption::None,
+            supply: 0,
+            decimals,
+            is_initialized: true,
+            freeze_authority: COption::None,
+        };
 
-    fn create_deposit_ix(signer: &Pubkey, vault: &Pubkey, amount: u64) -> Instruction {
-        // Anchor discriminator for "deposit" = hash("global:deposit")[0..8]
-        let discriminator: [u8; 8] = [242, 35, 198, 137, 82, 225, 242, 182];
-        let mut data = discriminator.to_vec();
-        data.extend_from_slice(&amount.to_le_bytes());
+        let mut data = vec![0u8; Mint::LEN];
+        Mint::pack(mint, &mut data).unwrap();
 
-        Instruction {
-            program_id: PROGRAM_ID,
-            accounts: vec![
-                AccountMeta::new(*signer, true),
-                AccountMeta::new(*vault, false),
-                AccountMeta::new_readonly(system_program::ID, false),
-            ],
+        let account = Account {
+            lamports: svm.minimum_balance_for_rent_exemption(Mint::LEN),
             data,
-        }
+            owner: spl_token::ID,
+            executable: false,
+            rent_epoch: 0,
+        };
+
+        svm.set_account(mint_pubkey, account).unwrap();
     }
 
-    fn create_withdraw_ix(signer: &Pubkey, vault: &Pubkey) -> Instruction {
-        // Anchor discriminator for "withdraw" = hash("global:withdraw")[0..8]
-        let discriminator: [u8; 8] = [183, 18, 70, 156, 148, 109, 161, 34];
+    fn create_token_account(svm: &mut LiteSVM, mint: Pubkey, owner: Pubkey, amount: u64) -> Pubkey {
+        let address = Keypair::new().pubkey();
 
-        Instruction {
+        let rent = svm.minimum_balance_for_rent_exemption(SplAccount::LEN);
+
+        let is_wsol = mint == WSOL_MINT;
+
+        let token_account = SplAccount {
+            mint,
+            owner,
+            amount,
+            delegate: COption::None,
+            state: AccountState::Initialized,
+            is_native: if is_wsol {
+                COption::Some(rent)
+            } else {
+                COption::None
+            },
+            delegated_amount: 0,
+            close_authority: COption::None,
+        };
+
+        let mut data = vec![0u8; SplAccount::LEN];
+        SplAccount::pack(token_account, &mut data).unwrap();
+
+        let account = Account {
+            lamports: if is_wsol { rent + amount } else { rent },
+            data,
+            owner: spl_token::ID,
+            executable: false,
+            rent_epoch: 0,
+        };
+
+        svm.set_account(address, account).unwrap();
+
+        address
+    }
+
+    #[test]
+    fn test_open_position() {
+        let mut svm = LiteSVM::new();
+
+        let program_bytes = include_bytes!("../../../target/deploy/vault.so");
+
+        svm.add_program(PROGRAM_ID, program_bytes).unwrap();
+
+        let owner = Keypair::new();
+
+        svm.airdrop(&owner.pubkey(), 10 * LAMPORTS_PER_SOL).unwrap();
+
+        let (position_pubkey, position_bump) =
+            Pubkey::find_program_address(&[b"position", owner.pubkey().as_ref()], &PROGRAM_ID);
+
+        let (vault_a_pubkey, _) =
+            Pubkey::find_program_address(&[b"vault_a", position_pubkey.as_ref()], &PROGRAM_ID);
+
+        let (vault_b_pubkey, _) =
+            Pubkey::find_program_address(&[b"vault_b", position_pubkey.as_ref()], &PROGRAM_ID);
+
+        create_mint(&mut svm, WSOL_MINT, 9);
+        create_mint(&mut svm, USDC_MINT, 6);
+
+        let owner_token_a =
+            create_token_account(&mut svm, WSOL_MINT, owner.pubkey(), 5_000_000_000);
+
+        let owner_token_b =
+            create_token_account(&mut svm, USDC_MINT, owner.pubkey(), 1_000_000_000);
+
+        let deposit_amount_a = 1_000_000_000;
+        let deposit_amount_b = 100_000_000;
+        let interval_seconds = 120;
+
+        let open_position_ix = Instruction {
             program_id: PROGRAM_ID,
-            accounts: vec![
-                AccountMeta::new(*signer, true),
-                AccountMeta::new(*vault, false),
-                AccountMeta::new_readonly(system_program::ID, false),
-            ],
-            data: discriminator.to_vec(),
-        }
-    }
-
-    #[test]
-    fn test_deposit_and_withdraw() {
-        let mut svm = LiteSVM::new();
-
-        // Load the program
-        let program_bytes = include_bytes!("../../../target/deploy/vault.so");
-        svm.add_program(PROGRAM_ID, program_bytes).unwrap();
-
-        // Create a user with some SOL
-        let user = Keypair::new();
-        svm.airdrop(&user.pubkey(), 10 * LAMPORTS_PER_SOL).unwrap();
-
-        // Get vault PDA
-        let (vault_pda, _bump) = get_vault_pda(&user.pubkey());
-
-        // Deposit 1 SOL
-        let deposit_amount = LAMPORTS_PER_SOL;
-        let deposit_ix = create_deposit_ix(&user.pubkey(), &vault_pda, deposit_amount);
+            accounts: crate::accounts::OpenPosition {
+                owner: owner.pubkey(),
+                position: position_pubkey,
+                vault_a: vault_a_pubkey,
+                vault_b: vault_b_pubkey,
+                mint_a: WSOL_MINT,
+                mint_b: USDC_MINT,
+                owner_token_a,
+                owner_token_b,
+                system_program: system_program::ID,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::OpenPosition {
+                deposit_amount_a,
+                deposit_amount_b,
+                interval_seconds,
+            }
+            .data(),
+        };
 
         let blockhash = svm.latest_blockhash();
-        let deposit_tx = Transaction::new_signed_with_payer(
-            &[deposit_ix],
-            Some(&user.pubkey()),
-            &[&user],
-            blockhash,
-        );
 
-        let result = svm.send_transaction(deposit_tx);
-        assert!(result.is_ok(), "Deposit should succeed");
-
-        // Check vault balance
-        let vault_account = svm.get_account(&vault_pda).unwrap();
-        assert_eq!(vault_account.lamports, deposit_amount);
-
-        // Withdraw
-        let withdraw_ix = create_withdraw_ix(&user.pubkey(), &vault_pda);
-
-        let blockhash = svm.latest_blockhash();
-        let withdraw_tx = Transaction::new_signed_with_payer(
-            &[withdraw_ix],
-            Some(&user.pubkey()),
-            &[&user],
-            blockhash,
-        );
-
-        let result = svm.send_transaction(withdraw_tx);
-        assert!(result.is_ok(), "Withdraw should succeed");
-
-        // Check vault is empty (account may not exist or have 0 lamports)
-        let vault_account = svm.get_account(&vault_pda);
-        assert!(
-            vault_account.is_none() || vault_account.unwrap().lamports == 0,
-            "Vault should be empty after withdraw"
-        );
-    }
-
-    #[test]
-    fn test_deposit_fails_if_vault_has_funds() {
-        let mut svm = LiteSVM::new();
-
-        let program_bytes = include_bytes!("../../../target/deploy/vault.so");
-        svm.add_program(PROGRAM_ID, program_bytes).unwrap();
-
-        let user = Keypair::new();
-        svm.airdrop(&user.pubkey(), 10 * LAMPORTS_PER_SOL).unwrap();
-
-        let (vault_pda, _bump) = get_vault_pda(&user.pubkey());
-
-        // First deposit
-        let deposit_ix = create_deposit_ix(&user.pubkey(), &vault_pda, LAMPORTS_PER_SOL);
-        let blockhash = svm.latest_blockhash();
         let tx = Transaction::new_signed_with_payer(
-            &[deposit_ix],
-            Some(&user.pubkey()),
-            &[&user],
-            blockhash,
-        );
-        svm.send_transaction(tx).unwrap();
-
-        // Second deposit should fail
-        let deposit_ix2 = create_deposit_ix(&user.pubkey(), &vault_pda, LAMPORTS_PER_SOL);
-        let blockhash = svm.latest_blockhash();
-        let tx2 = Transaction::new_signed_with_payer(
-            &[deposit_ix2],
-            Some(&user.pubkey()),
-            &[&user],
-            blockhash,
-        );
-
-        let result = svm.send_transaction(tx2);
-        assert!(result.is_err(), "Second deposit should fail");
-    }
-
-    #[test]
-    fn test_withdraw_fails_if_vault_empty() {
-        let mut svm = LiteSVM::new();
-
-        let program_bytes = include_bytes!("../../../target/deploy/vault.so");
-        svm.add_program(PROGRAM_ID, program_bytes).unwrap();
-
-        let user = Keypair::new();
-        svm.airdrop(&user.pubkey(), 10 * LAMPORTS_PER_SOL).unwrap();
-
-        let (vault_pda, _bump) = get_vault_pda(&user.pubkey());
-
-        // Try to withdraw from empty vault
-        let withdraw_ix = create_withdraw_ix(&user.pubkey(), &vault_pda);
-        let blockhash = svm.latest_blockhash();
-        let tx = Transaction::new_signed_with_payer(
-            &[withdraw_ix],
-            Some(&user.pubkey()),
-            &[&user],
+            &[open_position_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
             blockhash,
         );
 
         let result = svm.send_transaction(tx);
-        assert!(result.is_err(), "Withdraw from empty vault should fail");
+
+        assert!(result.is_ok(), "Open position failed: {:?}", result);
+
+        let vault_a = svm.get_account(&vault_a_pubkey).unwrap();
+        let vault_b = svm.get_account(&vault_b_pubkey).unwrap();
+
+        let vault_a_state = SplAccount::unpack(&vault_a.data).unwrap();
+        let vault_b_state = SplAccount::unpack(&vault_b.data).unwrap();
+
+        assert_eq!(vault_a_state.amount, deposit_amount_a);
+        assert_eq!(vault_b_state.amount, deposit_amount_b);
+
+        assert_eq!(vault_a_state.owner, position_pubkey);
+        assert_eq!(vault_b_state.owner, position_pubkey);
+
+        let position_account = svm.get_account(&position_pubkey).unwrap();
+
+        let position =
+            crate::state::Position::try_deserialize(&mut position_account.data.as_slice()).unwrap();
+
+        assert_eq!(position.owner, owner.pubkey());
+        assert_eq!(position.mint_a, WSOL_MINT);
+        assert_eq!(position.mint_b, USDC_MINT);
+        assert_eq!(position.interval, interval_seconds);
+        assert_eq!(position.bump, position_bump);
+
+        println!(
+            "WSOL mint exists: {}",
+            svm.get_account(&WSOL_MINT).is_some()
+        );
+
+        println!(
+            "USDC mint exists: {}",
+            svm.get_account(&USDC_MINT).is_some()
+        );
     }
 }
