@@ -1,0 +1,23 @@
+{
+  "name": "rebalancer-market-sim",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Replay-driven market simulator for testing the rebalancer against Raydium CPMM on Surfpool",
+  "type": "module",
+  "scripts": {
+    "setup": "tsx src/setup.ts",
+    "replay": "tsx src/replay.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@coral-xyz/anchor": "^0.31.1",
+    "@solana/spl-token": "^0.4.13",
+    "@solana/web3.js": "^1.98.0",
+    "csv-parse": "^5.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}
