@@ -29,4 +29,16 @@ pub mod vault {
             interval_seconds,
         )
     }
+
+    pub fn withdraw(
+        ctx: Context<Withdraw>,
+        withdraw_amount_a: u64,
+        withdraw_amount_b: u64,
+    ) -> Result<()> {
+        instructions::withdraw_handler(
+            ctx,
+            withdraw_amount_a,
+            withdraw_amount_b
+        )
+    }
 }

@@ -9,10 +9,7 @@ mod tests {
     use litesvm::LiteSVM;
     use solana_sdk::account::Account;
     use solana_sdk::{
-        instruction::Instruction,
-        pubkey::Pubkey,
-        signature::Keypair,
-        signer::Signer,
+        instruction::Instruction, pubkey::Pubkey, signature::Keypair, signer::Signer,
         transaction::Transaction,
     };
     use spl_token::state::{Account as SplAccount, AccountState, Mint};
@@ -182,5 +179,290 @@ mod tests {
             "USDC mint exists: {}",
             svm.get_account(&USDC_MINT).is_some()
         );
+
+        let withdraw_amount_a: u64 = 500_000_000;
+        let withdraw_amount_b: u64 = 50_000_000;
+
+        let withdraw_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Withdraw {
+                owner: owner.pubkey(),
+                position: position_pubkey,
+                vault_a: vault_a_pubkey,
+                vault_b: vault_b_pubkey,
+                owner_token_a,
+                owner_token_b,
+                mint_a: WSOL_MINT,
+                mint_b: USDC_MINT,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Withdraw {
+                withdraw_amount_a,
+                withdraw_amount_b,
+            }
+            .data(),
+        };
+
+        let tx = Transaction::new_signed_with_payer(
+            &[withdraw_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            blockhash,
+        );
+
+        let result = svm.send_transaction(tx);
+        assert!(result.is_ok(), "Withdraw failed: {:?}", result);
+
+        let vault_a_after = svm.get_account(&vault_a_pubkey).unwrap();
+        let vault_a_state_after = SplAccount::unpack(&vault_a_after.data).unwrap();
+
+        assert_eq!(
+            vault_a_state_after.amount,
+            deposit_amount_a - withdraw_amount_a
+        );
+
+        let vault_b_after = svm.get_account(&vault_b_pubkey).unwrap();
+        let vault_b_state_after = SplAccount::unpack(&vault_b_after.data).unwrap();
+
+        assert_eq!(
+            vault_b_state_after.amount,
+            deposit_amount_b - withdraw_amount_b
+        );
+
+        let owner_a_after = svm.get_account(&owner_token_a).unwrap();
+        let owner_a_state_after = SplAccount::unpack(&owner_a_after.data).unwrap();
+
+        assert_eq!(
+            owner_a_state_after.amount,
+            5_000_000_000 - deposit_amount_a + withdraw_amount_a
+        );
+
+        let owner_b_after = svm.get_account(&owner_token_b).unwrap();
+        let owner_b_state_after = SplAccount::unpack(&owner_b_after.data).unwrap();
+
+        assert_eq!(
+            owner_b_state_after.amount,
+            1_000_000_000 - deposit_amount_b + withdraw_amount_b
+        );
+
+        let zero_withdraw_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Withdraw {
+                owner: owner.pubkey(),
+                position: position_pubkey,
+                vault_a: vault_a_pubkey,
+                vault_b: vault_b_pubkey,
+                owner_token_a,
+                owner_token_b,
+                mint_a: WSOL_MINT,
+                mint_b: USDC_MINT,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Withdraw {
+                withdraw_amount_a: 0,
+                withdraw_amount_b: 0,
+            }
+            .data(),
+        };
+
+        let tx = Transaction::new_signed_with_payer(
+            &[zero_withdraw_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            blockhash,
+        );
+
+        let result = svm.send_transaction(tx);
+        assert!(
+            result.is_err(),
+            "Withdrawal with both amounts zero should fail"
+        );
+
+        let error = result.unwrap_err();
+
+        assert_eq!(
+            error.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(6001),
+            )
+        );
+
+        let excess_withdraw_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Withdraw {
+                owner: owner.pubkey(),
+                position: position_pubkey,
+                vault_a: vault_a_pubkey,
+                vault_b: vault_b_pubkey,
+                owner_token_a,
+                owner_token_b,
+                mint_a: WSOL_MINT,
+                mint_b: USDC_MINT,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Withdraw {
+                withdraw_amount_a: 500_000_001,
+                withdraw_amount_b: 0,
+            }
+            .data(),
+        };
+
+        let tx = Transaction::new_signed_with_payer(
+            &[excess_withdraw_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            blockhash,
+        );
+
+        let result = svm.send_transaction(tx);
+
+        let error = result.unwrap_err();
+
+        assert_eq!(
+            error.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(6001),
+            )
+        );
+
+        let vault_a_final = svm.get_account(&vault_a_pubkey).unwrap();
+        let vault_a_final_state = SplAccount::unpack(&vault_a_final.data).unwrap();
+
+        assert_eq!(vault_a_final_state.amount, vault_a_state_after.amount);
+
+        let vault_b_final = svm.get_account(&vault_b_pubkey).unwrap();
+        let vault_b_final_state = SplAccount::unpack(&vault_b_final.data).unwrap();
+
+        assert!(vault_b_final_state.amount == vault_b_state_after.amount);
+
+        let owner_a_final = svm.get_account(&owner_token_a).unwrap();
+        let owner_a_final_state = SplAccount::unpack(&owner_a_final.data).unwrap();
+
+        assert_eq!(owner_a_final_state.amount, owner_a_state_after.amount);
+
+        let owner_b_final = svm.get_account(&owner_token_b).unwrap();
+        let owner_b_final_state = SplAccount::unpack(&owner_b_final.data).unwrap();
+
+        assert_eq!(owner_b_final_state.amount, owner_b_state_after.amount);
+
+        let attacker = Keypair::new();
+        svm.airdrop(&attacker.pubkey(), LAMPORTS_PER_SOL).unwrap();
+
+        let attacker_token_a = create_token_account(&mut svm, WSOL_MINT, attacker.pubkey(), 0);
+
+        let attacker_token_b = create_token_account(&mut svm, USDC_MINT, attacker.pubkey(), 0);
+
+        let unauthorized_withdraw_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Withdraw {
+                owner: attacker.pubkey(),
+                position: position_pubkey,
+                vault_a: vault_a_pubkey,
+                vault_b: vault_b_pubkey,
+                owner_token_a: attacker_token_a,
+                owner_token_b: attacker_token_b,
+                mint_a: WSOL_MINT,
+                mint_b: USDC_MINT,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Withdraw {
+                withdraw_amount_a: 100_000_000,
+                withdraw_amount_b: 10_000_000,
+            }
+            .data(),
+        };
+
+        let tx = Transaction::new_signed_with_payer(
+            &[unauthorized_withdraw_ix],
+            Some(&attacker.pubkey()),
+            &[&attacker],
+            blockhash,
+        );
+
+        let result = svm.send_transaction(tx);
+        assert!(
+            result.is_err(),
+            "Unauthorized withdraw succeeded: {:?}",
+            result
+        );
+
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(2006),
+            )
+        );
+
+        let attacker_after = svm.get_account(&attacker_token_a).unwrap();
+        let attacker_a_state_after = SplAccount::unpack(&attacker_after.data).unwrap();
+
+        assert_eq!(attacker_a_state_after.amount, 0);
+
+        let attacker_after = svm.get_account(&attacker_token_b).unwrap();
+        let attacker_b_state_after = SplAccount::unpack(&attacker_after.data).unwrap();
+
+        assert_eq!(attacker_b_state_after.amount, 0);
+
+        let full_withdraw_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Withdraw {
+                owner: owner.pubkey(),
+                position: position_pubkey,
+                vault_a: vault_a_pubkey,
+                vault_b: vault_b_pubkey,
+                owner_token_a,
+                owner_token_b,
+                mint_a: WSOL_MINT,
+                mint_b: USDC_MINT,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Withdraw {
+                withdraw_amount_a: 500_000_000,
+                withdraw_amount_b: 50_000_000,
+            }
+            .data(),
+        };
+
+        svm.expire_blockhash();
+        let blockhash = svm.latest_blockhash();
+
+        let tx = Transaction::new_signed_with_payer(
+            &[full_withdraw_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            blockhash,
+        );
+
+        let result = svm.send_transaction(tx);
+        assert!(result.is_ok(), "Full withdrawal failed: {:?}", result);
+
+        let owner_a_full = svm.get_account(&owner_token_a).unwrap();
+        let owner_a_full_state = SplAccount::unpack(&owner_a_full.data).unwrap();
+
+        assert_eq!(owner_a_full_state.amount, 5_000_000_000);
+
+        let owner_b_full = svm.get_account(&owner_token_b).unwrap();
+        let owner_b_full_state = SplAccount::unpack(&owner_b_full.data).unwrap();
+
+        assert_eq!(owner_b_full_state.amount, 1_000_000_000);
+
+        let vault_a_empty = svm.get_account(&vault_a_pubkey).unwrap();
+        let vault_a_empty_state = SplAccount::unpack(&vault_a_empty.data).unwrap();
+
+        assert_eq!(vault_a_empty_state.amount, 0);
+
+        let vault_b_empty = svm.get_account(&vault_b_pubkey).unwrap();
+        let vault_b_empty_state = SplAccount::unpack(&vault_b_empty.data).unwrap();
+
+        assert_eq!(vault_b_empty_state.amount, 0);
     }
 }
