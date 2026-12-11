@@ -10,4 +10,6 @@ pub enum VaultError {
     InvalidMint,
     #[msg("Rebalance interval must be greater than zero")]
     InvalidInterval,
+    #[msg("Both vaults must be empty before closing")]
+    VaultNotEmpty,
 }
