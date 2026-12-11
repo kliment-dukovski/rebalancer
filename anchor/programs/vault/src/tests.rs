@@ -596,6 +596,8 @@ mod tests {
                 deposit_amount_a,
                 deposit_amount_b,
                 interval_seconds,
+                drift_threshold_bps: 500,
+                max_slippage_bps: 100,
             }
             .data(),
         };
