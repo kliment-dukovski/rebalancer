@@ -12,7 +12,7 @@ pub struct OpenPosition<'info> {
     #[account(
         init,
         payer = owner,
-        space = 8 + (32 * 3)+ 8 + 8 + 1,
+        space = 8 + Position::INIT_SPACE,
         seeds = [b"position", owner.key().as_ref()],
         bump
     )]
@@ -59,14 +59,24 @@ pub struct OpenPosition<'info> {
 
 }
 
-pub fn open_position_handler(ctx: Context<OpenPosition>,
+pub fn open_position_handler(
+    ctx: Context<OpenPosition>,
     deposit_amount_a: u64,
     deposit_amount_b: u64,
     interval_seconds: u64,
-    ) -> Result<()> {
-        
+    drift_threshold_bps: u16,
+    max_slippage_bps: u16,
+) -> Result<()> {
     require!(deposit_amount_a > 0 && deposit_amount_b > 0, VaultError::InvalidAmount);
     require!(interval_seconds > 0, VaultError::InvalidInterval);
+    require!(
+        drift_threshold_bps > 0 && drift_threshold_bps <= 5_000,
+        VaultError::InvalidDriftThreshold
+    );
+    require!(
+        max_slippage_bps > 0 && max_slippage_bps <= 1_000,
+        VaultError::InvalidMaxSlippage
+    );
     require!(ctx.accounts.mint_a.key() == WSOL_MINT && ctx.accounts.mint_b.key() == USDC_MINT, VaultError::InvalidMint);
 
     ctx.accounts.position.owner = ctx.accounts.owner.key();
@@ -74,6 +84,9 @@ pub fn open_position_handler(ctx: Context<OpenPosition>,
     ctx.accounts.position.mint_b = ctx.accounts.mint_b.key();
     ctx.accounts.position.interval = interval_seconds;
     ctx.accounts.position.last_rebalance_timestamp = Clock::get()?.unix_timestamp;
+    ctx.accounts.position.drift_threshold_bps = drift_threshold_bps;
+    ctx.accounts.position.max_slippage_bps = max_slippage_bps;
+    ctx.accounts.position.paused = false;
     ctx.accounts.position.bump = ctx.bumps.position;
 
     let cpi_accounts_a = TransferChecked {

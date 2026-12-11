@@ -10,4 +10,8 @@ pub enum VaultError {
     InvalidMint,
     #[msg("Rebalance interval must be greater than zero")]
     InvalidInterval,
+    #[msg("Drift threshold bps must be between 1 and 5000")]
+    InvalidDriftThreshold,
+    #[msg("Max slippage bps must be between 1 and 1000")]
+    InvalidMaxSlippage,
 }

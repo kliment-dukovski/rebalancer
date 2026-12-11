@@ -113,6 +113,8 @@ mod tests {
         let deposit_amount_a = 1_000_000_000;
         let deposit_amount_b = 100_000_000;
         let interval_seconds = 120;
+        let drift_threshold_bps = 500;
+        let max_slippage_bps = 100;
 
         let open_position_ix = Instruction {
             program_id: PROGRAM_ID,
@@ -133,6 +135,8 @@ mod tests {
                 deposit_amount_a,
                 deposit_amount_b,
                 interval_seconds,
+                drift_threshold_bps,
+                max_slippage_bps,
             }
             .data(),
         };
@@ -171,6 +175,9 @@ mod tests {
         assert_eq!(position.mint_a, WSOL_MINT);
         assert_eq!(position.mint_b, USDC_MINT);
         assert_eq!(position.interval, interval_seconds);
+        assert_eq!(position.drift_threshold_bps, drift_threshold_bps);
+        assert_eq!(position.max_slippage_bps, max_slippage_bps);
+        assert!(!position.paused);
         assert_eq!(position.bump, position_bump);
 
         println!(
