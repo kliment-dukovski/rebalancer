@@ -45,4 +45,8 @@ pub mod vault {
             withdraw_amount_b
         )
     }
+
+    pub fn close_position(ctx: Context<ClosePosition>) -> Result<()> {
+        instructions::close_position_handler(ctx)
+    }
 }

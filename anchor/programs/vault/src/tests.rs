@@ -187,6 +187,32 @@ mod tests {
             svm.get_account(&USDC_MINT).is_some()
         );
 
+        let funded_close_ix = close_position_ix(
+            owner.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+        );
+
+        let tx = Transaction::new_signed_with_payer(
+            &[funded_close_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            svm.latest_blockhash(),
+        );
+
+        let error = svm.send_transaction(tx).unwrap_err();
+
+        assert_eq!(
+            error.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::VaultNotEmpty.into(),
+                ),
+            )
+        );
+
         let withdraw_amount_a: u64 = 500_000_000;
         let withdraw_amount_b: u64 = 50_000_000;
 
@@ -471,5 +497,125 @@ mod tests {
         let vault_b_empty_state = SplAccount::unpack(&vault_b_empty.data).unwrap();
 
         assert_eq!(vault_b_empty_state.amount, 0);
+
+        let rent_to_return = svm.get_account(&position_pubkey).unwrap().lamports
+            + svm.get_account(&vault_a_pubkey).unwrap().lamports
+            + svm.get_account(&vault_b_pubkey).unwrap().lamports;
+
+        fn close_position_ix(
+            owner: Pubkey,
+            position: Pubkey,
+            vault_a: Pubkey,
+            vault_b: Pubkey,
+        ) -> Instruction {
+            Instruction {
+                program_id: PROGRAM_ID,
+                accounts: crate::accounts::ClosePosition {
+                    owner,
+                    position,
+                    vault_a,
+                    vault_b,
+                    token_program: spl_token::ID,
+                }
+                .to_account_metas(None),
+                data: crate::instruction::ClosePosition {}.data(),
+            }
+        }
+
+        let attacker_close_ix = close_position_ix(
+            attacker.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+        );
+
+        let attacker_tx = Transaction::new_signed_with_payer(
+            &[attacker_close_ix],
+            Some(&attacker.pubkey()),
+            &[&attacker],
+            svm.latest_blockhash(),
+        );
+
+        let error = svm.send_transaction(attacker_tx).unwrap_err();
+
+        assert_eq!(
+            error.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(2006),
+            )
+        );
+
+        let owner_lamports_before = svm.get_account(&owner.pubkey()).unwrap().lamports;
+
+        let close_ix = close_position_ix(
+            owner.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+        );
+
+        let tx = Transaction::new_signed_with_payer(
+            &[close_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            blockhash,
+        );
+
+        let result = svm.send_transaction(tx);
+        assert!(result.is_ok(), "Close position failed: {:?}", result);
+
+        assert!(svm.get_account(&position_pubkey).is_none());
+        assert!(svm.get_account(&vault_a_pubkey).is_none());
+        assert!(svm.get_account(&vault_b_pubkey).is_none());
+
+        let metadata = result.unwrap();
+        let owner_lamports_after = svm.get_account(&owner.pubkey()).unwrap().lamports;
+
+        assert_eq!(
+            owner_lamports_after,
+            owner_lamports_before + rent_to_return - metadata.fee
+        );
+
+        let reopen_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::OpenPosition {
+                owner: owner.pubkey(),
+                position: position_pubkey,
+                vault_a: vault_a_pubkey,
+                vault_b: vault_b_pubkey,
+                mint_a: WSOL_MINT,
+                mint_b: USDC_MINT,
+                owner_token_a,
+                owner_token_b,
+                system_program: system_program::ID,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::OpenPosition {
+                deposit_amount_a,
+                deposit_amount_b,
+                interval_seconds,
+            }
+            .data(),
+        };
+
+        svm.expire_blockhash();
+        let reopen_blockhash = svm.latest_blockhash();
+
+        let tx = Transaction::new_signed_with_payer(
+            &[reopen_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            reopen_blockhash,
+        );
+
+        let result = svm.send_transaction(tx);
+        assert!(result.is_ok(), "Reopening position failed: {:?}", result);
+
+        let reopened_vault_a = svm.get_account(&vault_a_pubkey).unwrap();
+        let reopened_vault_a_state = SplAccount::unpack(&reopened_vault_a.data).unwrap();
+
+        assert_eq!(reopened_vault_a_state.amount, deposit_amount_a);
     }
 }
