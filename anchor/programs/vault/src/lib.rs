@@ -33,4 +33,16 @@ pub mod vault {
             max_slippage_bps,
         )
     }
+
+    pub fn withdraw(
+        ctx: Context<Withdraw>,
+        withdraw_amount_a: u64,
+        withdraw_amount_b: u64,
+    ) -> Result<()> {
+        instructions::withdraw_handler(
+            ctx,
+            withdraw_amount_a,
+            withdraw_amount_b
+        )
+    }
 }
