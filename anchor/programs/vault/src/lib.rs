@@ -5,6 +5,7 @@ pub mod instructions;
 pub mod errors;
 pub mod constants;
 pub mod cpmm;
+pub mod oracle;
 
 pub use instructions::*;
 
