@@ -12,4 +12,28 @@ pub enum VaultError {
     InvalidInterval,
     #[msg("Both vaults must be empty before closing")]
     VaultNotEmpty,
+    #[msg("Drift threshold bps must be between 1 and 5000")]
+    InvalidDriftThreshold,
+    #[msg("Max slippage bps must be between 1 and 1000")]
+    InvalidMaxSlippage,
+    #[msg("Position is paused")]
+    PositionPaused,
+    #[msg("Portfolio drift is below threshold")]
+    DriftBelowThreshold,
+    #[msg("Swap output is below minimum amount out")]
+    SlippageExceeded,
+    #[msg("Oracle price is stale")]
+    StaleOraclePrice,
+    #[msg("Oracle price is invalid")]
+    InvalidOraclePrice,
+    #[msg("Oracle confidence interval is too wide")]
+    OracleConfidenceTooWide,
+    #[msg("Invalid oracle account")]
+    InvalidOracleAccount,
+    #[msg("Invalid Raydium pool or vault accounts")]
+    InvalidPool,
+    #[msg("Invalid Raydium CPMM program")]
+    InvalidCpmmProgram,
+    #[msg("Arithmetic overflow")]
+    MathOverflow,
 }

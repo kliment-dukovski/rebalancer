@@ -4,13 +4,14 @@ pub mod state;
 pub mod instructions;
 pub mod errors;
 pub mod constants;
+pub mod cpmm;
 
 pub use instructions::*;
 
 #[cfg(test)]
 mod tests;
 
-declare_id!("Gp2QvxdGoYn5D4EY3ratHC6F4xEtJs46J3QxKTipztSQ");
+declare_id!("Co9pZUC7kSshMoBEock5fnDa75gAuDTsv53XV8ob5qc1");
 
 #[program]
 pub mod vault {
@@ -21,12 +22,16 @@ pub mod vault {
         deposit_amount_a: u64,
         deposit_amount_b: u64,
         interval_seconds: u64,
+        drift_threshold_bps: u16,
+        max_slippage_bps: u16,
     ) -> Result<()> {
         instructions::open_position_handler(
             ctx,
             deposit_amount_a,
             deposit_amount_b,
             interval_seconds,
+            drift_threshold_bps,
+            max_slippage_bps,
         )
     }
 
