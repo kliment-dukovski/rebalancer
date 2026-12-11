@@ -36,4 +36,8 @@ pub enum VaultError {
     InvalidCpmmProgram,
     #[msg("Arithmetic overflow")]
     MathOverflow,
+    #[msg("Current time is earlier than the last rebalance")]
+    InvalidTimestamp,
+    #[msg("Rebalance interval has not elapsed")]
+    RebalanceTooSoon,
 }
