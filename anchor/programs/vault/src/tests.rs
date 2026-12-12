@@ -1,11 +1,18 @@
 mod tests {
-    use crate::constants::{USDC_MINT, WSOL_MINT};
+    use crate::constants::{
+        CPMM_PROGRAM, PYTH_RECEIVER_PROGRAM_ID, SOL_USD_FEED_ID, USDC_MINT, WSOL_MINT,
+    };
+    use crate::cpmm::sort_mints;
+    use crate::oracle::{
+        PriceFeedMessage, PriceUpdateV2, VerificationLevel, PRICE_UPDATE_V2_DISCRIMINATOR,
+    };
     use crate::ID as PROGRAM_ID;
     use anchor_lang::prelude::Clock;
     use anchor_lang::solana_program::{program_option::COption, program_pack::Pack};
     use anchor_lang::system_program;
     use anchor_lang::AccountDeserialize;
     use anchor_lang::AccountSerialize;
+    use anchor_lang::AnchorSerialize;
     use anchor_lang::{InstructionData, ToAccountMetas};
     use anchor_spl::token::spl_token;
     use litesvm::LiteSVM;
@@ -77,6 +84,121 @@ mod tests {
         svm.set_account(address, account).unwrap();
 
         address
+    }
+
+    fn create_pyth_price_update(
+        svm: &mut LiteSVM,
+        price: i64,
+        conf: u64,
+        publish_time: i64,
+        owner: Pubkey,
+        feed_id: [u8; 32],
+    ) -> Pubkey {
+        let address = Keypair::new().pubkey();
+        let update = PriceUpdateV2 {
+            write_authority: Pubkey::new_unique(),
+            verification_level: VerificationLevel::Full,
+            price_message: PriceFeedMessage {
+                feed_id,
+                price,
+                conf,
+                exponent: -8,
+                publish_time,
+                prev_publish_time: publish_time - 1,
+                ema_price: price,
+                ema_conf: conf,
+            },
+            posted_slot: 1,
+        };
+
+        let mut data = Vec::with_capacity(8 + 133);
+        data.extend_from_slice(&PRICE_UPDATE_V2_DISCRIMINATOR);
+        update.serialize(&mut data).unwrap();
+
+        svm.set_account(
+            address,
+            Account {
+                lamports: svm.minimum_balance_for_rent_exemption(data.len()),
+                data,
+                owner,
+                executable: false,
+                rent_epoch: 0,
+            },
+        )
+        .unwrap();
+
+        address
+    }
+
+    fn derive_cpmm_accounts(
+        amm_config: Pubkey,
+        input_mint: Pubkey,
+        output_mint: Pubkey,
+    ) -> (Pubkey, Pubkey, Pubkey, Pubkey, Pubkey) {
+        let (authority, _) =
+            Pubkey::find_program_address(&[b"vault_and_lp_mint_auth_seed"], &CPMM_PROGRAM);
+        let (token_0, token_1) = sort_mints(input_mint, output_mint);
+        let (pool_state, _) = Pubkey::find_program_address(
+            &[b"pool", amm_config.as_ref(), token_0.as_ref(), token_1.as_ref()],
+            &CPMM_PROGRAM,
+        );
+        let (input_vault, _) = Pubkey::find_program_address(
+            &[b"pool_vault", pool_state.as_ref(), input_mint.as_ref()],
+            &CPMM_PROGRAM,
+        );
+        let (output_vault, _) = Pubkey::find_program_address(
+            &[b"pool_vault", pool_state.as_ref(), output_mint.as_ref()],
+            &CPMM_PROGRAM,
+        );
+        let (observation_state, _) =
+            Pubkey::find_program_address(&[b"observation", pool_state.as_ref()], &CPMM_PROGRAM);
+        (
+            authority,
+            pool_state,
+            input_vault,
+            output_vault,
+            observation_state,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_rebalance_ix(
+        keeper: Pubkey,
+        position: Pubkey,
+        vault_a: Pubkey,
+        vault_b: Pubkey,
+        price_update: Pubkey,
+        cpmm_program: Pubkey,
+        amm_config: Pubkey,
+        input_mint: Pubkey,
+        output_mint: Pubkey,
+    ) -> Instruction {
+        let (authority, pool_state, input_vault, output_vault, observation_state) =
+            derive_cpmm_accounts(amm_config, input_mint, output_mint);
+
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Rebalance {
+                keeper,
+                position,
+                vault_a,
+                vault_b,
+                price_update,
+                cpmm_program,
+                authority,
+                amm_config,
+                pool_state,
+                input_vault,
+                output_vault,
+                input_token_program: spl_token::ID,
+                output_token_program: spl_token::ID,
+                input_token_mint: input_mint,
+                output_token_mint: output_mint,
+                observation_state,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Rebalance {}.data(),
+        }
     }
 
     #[test]
@@ -153,15 +275,28 @@ mod tests {
 
         assert!(result.is_ok(), "Open position failed: {:?}", result);
 
-        let early_rebalance_ix = Instruction {
-            program_id: PROGRAM_ID,
-            accounts: crate::accounts::Rebalance {
-                keeper: owner.pubkey(),
-                position: position_pubkey,
-            }
-            .to_account_metas(None),
-            data: crate::instruction::Rebalance {}.data(),
-        };
+        let amm_config = Keypair::new().pubkey();
+        let now = svm.get_sysvar::<Clock>().unix_timestamp;
+        let price_update = create_pyth_price_update(
+            &mut svm,
+            100_0000_0000, // $100.00 / SOL -> 1 WSOL == 100 USDC (0 bps drift)
+            10_000_000,
+            now,
+            PYTH_RECEIVER_PROGRAM_ID,
+            SOL_USD_FEED_ID,
+        );
+
+        let early_rebalance_ix = build_rebalance_ix(
+            owner.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+            price_update,
+            CPMM_PROGRAM,
+            amm_config,
+            WSOL_MINT,
+            USDC_MINT,
+        );
 
         let early_tx = Transaction::new_signed_with_payer(
             &[early_rebalance_ix],
@@ -186,31 +321,46 @@ mod tests {
         clock.unix_timestamp += interval_seconds as i64;
         svm.set_sysvar(&clock);
 
+        let fresh_price_update = create_pyth_price_update(
+            &mut svm,
+            100_0000_0000,
+            10_000_000,
+            clock.unix_timestamp,
+            PYTH_RECEIVER_PROGRAM_ID,
+            SOL_USD_FEED_ID,
+        );
+
         svm.expire_blockhash();
         let blockhash = svm.latest_blockhash();
 
-        let eligible_rebalance_ix = Instruction {
-            program_id: PROGRAM_ID,
-            accounts: crate::accounts::Rebalance {
-                keeper: owner.pubkey(),
-                position: position_pubkey,
-            }
-            .to_account_metas(None),
-            data: crate::instruction::Rebalance {}.data(),
-        };
+        let balanced_rebalance_ix = build_rebalance_ix(
+            owner.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+            fresh_price_update,
+            CPMM_PROGRAM,
+            amm_config,
+            WSOL_MINT,
+            USDC_MINT,
+        );
 
-        let eligible_tx = Transaction::new_signed_with_payer(
-            &[eligible_rebalance_ix],
+        let balanced_tx = Transaction::new_signed_with_payer(
+            &[balanced_rebalance_ix],
             Some(&owner.pubkey()),
             &[&owner],
             blockhash,
         );
 
-        let result = svm.send_transaction(eligible_tx);
-        assert!(
-            result.is_ok(),
-            "Rebalance eligibility check failed: {:?}",
-            result
+        let error = svm.send_transaction(balanced_tx).unwrap_err();
+        assert_eq!(
+            error.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::DriftBelowThreshold.into(),
+                ),
+            )
         );
 
         let mut paused_account = svm.get_account(&position_pubkey).unwrap();
@@ -229,15 +379,17 @@ mod tests {
         svm.expire_blockhash();
         let blockhash = svm.latest_blockhash();
 
-        let paused_rebalance_ix = Instruction {
-            program_id: PROGRAM_ID,
-            accounts: crate::accounts::Rebalance {
-                keeper: owner.pubkey(),
-                position: position_pubkey,
-            }
-            .to_account_metas(None),
-            data: crate::instruction::Rebalance {}.data(),
-        };
+        let paused_rebalance_ix = build_rebalance_ix(
+            owner.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+            fresh_price_update,
+            CPMM_PROGRAM,
+            amm_config,
+            WSOL_MINT,
+            USDC_MINT,
+        );
 
         let paused_tx = Transaction::new_signed_with_payer(
             &[paused_rebalance_ix],
@@ -736,5 +888,260 @@ mod tests {
         let reopened_vault_a_state = SplAccount::unpack(&reopened_vault_a.data).unwrap();
 
         assert_eq!(reopened_vault_a_state.amount, deposit_amount_a);
+    }
+
+    #[test]
+    fn test_rebalance_validation_and_oracle_checks() {
+        let mut svm = LiteSVM::new();
+
+        let program_bytes = include_bytes!("../../../target/deploy/vault.so");
+        svm.add_program(PROGRAM_ID, program_bytes).unwrap();
+
+        let owner = Keypair::new();
+        let keeper = Keypair::new();
+        svm.airdrop(&owner.pubkey(), 10 * LAMPORTS_PER_SOL).unwrap();
+        svm.airdrop(&keeper.pubkey(), 2 * LAMPORTS_PER_SOL).unwrap();
+
+        let (position_pubkey, _) =
+            Pubkey::find_program_address(&[b"position", owner.pubkey().as_ref()], &PROGRAM_ID);
+        let (vault_a_pubkey, _) =
+            Pubkey::find_program_address(&[b"vault_a", position_pubkey.as_ref()], &PROGRAM_ID);
+        let (vault_b_pubkey, _) =
+            Pubkey::find_program_address(&[b"vault_b", position_pubkey.as_ref()], &PROGRAM_ID);
+
+        create_mint(&mut svm, WSOL_MINT, 9);
+        create_mint(&mut svm, USDC_MINT, 6);
+
+        let owner_token_a =
+            create_token_account(&mut svm, WSOL_MINT, owner.pubkey(), 5_000_000_000);
+        let owner_token_b =
+            create_token_account(&mut svm, USDC_MINT, owner.pubkey(), 1_000_000_000);
+
+        let interval_seconds = 60;
+        let open_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::OpenPosition {
+                owner: owner.pubkey(),
+                position: position_pubkey,
+                vault_a: vault_a_pubkey,
+                vault_b: vault_b_pubkey,
+                mint_a: WSOL_MINT,
+                mint_b: USDC_MINT,
+                owner_token_a,
+                owner_token_b,
+                system_program: system_program::ID,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::OpenPosition {
+                deposit_amount_a: 1_000_000_000, // 1 WSOL
+                deposit_amount_b: 100_000_000,   // 100 USDC
+                interval_seconds,
+                drift_threshold_bps: 500, // 5%
+                max_slippage_bps: 100,    // 1%
+            }
+            .data(),
+        };
+
+        let tx = Transaction::new_signed_with_payer(
+            &[open_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            svm.latest_blockhash(),
+        );
+        svm.send_transaction(tx).unwrap();
+
+        // Advance clock past interval
+        let mut clock = svm.get_sysvar::<Clock>();
+        clock.unix_timestamp += interval_seconds as i64;
+        svm.set_sysvar(&clock);
+
+        let amm_config = Keypair::new().pubkey();
+
+        // 1. Wrong oracle owner -> InvalidOracleAccount
+        let bad_owner_oracle = create_pyth_price_update(
+            &mut svm,
+            150_0000_0000,
+            10_000_000,
+            clock.unix_timestamp,
+            Pubkey::new_unique(),
+            SOL_USD_FEED_ID,
+        );
+        let ix = build_rebalance_ix(
+            keeper.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+            bad_owner_oracle,
+            CPMM_PROGRAM,
+            amm_config,
+            WSOL_MINT,
+            USDC_MINT,
+        );
+        let err = svm
+            .send_transaction(Transaction::new_signed_with_payer(
+                &[ix],
+                Some(&keeper.pubkey()),
+                &[&keeper],
+                svm.latest_blockhash(),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            err.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::InvalidOracleAccount.into()
+                )
+            )
+        );
+
+        // 2. Stale oracle -> StaleOraclePrice
+        let stale_oracle = create_pyth_price_update(
+            &mut svm,
+            150_0000_0000,
+            10_000_000,
+            clock.unix_timestamp - 120,
+            PYTH_RECEIVER_PROGRAM_ID,
+            SOL_USD_FEED_ID,
+        );
+        svm.expire_blockhash();
+        let ix = build_rebalance_ix(
+            keeper.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+            stale_oracle,
+            CPMM_PROGRAM,
+            amm_config,
+            WSOL_MINT,
+            USDC_MINT,
+        );
+        let err = svm
+            .send_transaction(Transaction::new_signed_with_payer(
+                &[ix],
+                Some(&keeper.pubkey()),
+                &[&keeper],
+                svm.latest_blockhash(),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            err.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::StaleOraclePrice.into()
+                )
+            )
+        );
+
+        // 3. Wide confidence -> OracleConfidenceTooWide
+        let wide_conf_oracle = create_pyth_price_update(
+            &mut svm,
+            150_0000_0000,
+            5_0000_0000, // 3.33% > 2.00%
+            clock.unix_timestamp,
+            PYTH_RECEIVER_PROGRAM_ID,
+            SOL_USD_FEED_ID,
+        );
+        svm.expire_blockhash();
+        let ix = build_rebalance_ix(
+            keeper.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+            wide_conf_oracle,
+            CPMM_PROGRAM,
+            amm_config,
+            WSOL_MINT,
+            USDC_MINT,
+        );
+        let err = svm
+            .send_transaction(Transaction::new_signed_with_payer(
+                &[ix],
+                Some(&keeper.pubkey()),
+                &[&keeper],
+                svm.latest_blockhash(),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            err.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::OracleConfidenceTooWide.into()
+                )
+            )
+        );
+
+        // 4. Reversed mints when WSOL is overweight ($150/SOL) -> InvalidMint
+        let overweight_wsol_oracle = create_pyth_price_update(
+            &mut svm,
+            150_0000_0000,
+            10_000_000,
+            clock.unix_timestamp,
+            PYTH_RECEIVER_PROGRAM_ID,
+            SOL_USD_FEED_ID,
+        );
+        svm.expire_blockhash();
+        let ix = build_rebalance_ix(
+            keeper.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+            overweight_wsol_oracle,
+            CPMM_PROGRAM,
+            amm_config,
+            USDC_MINT,
+            WSOL_MINT,
+        );
+        let err = svm
+            .send_transaction(Transaction::new_signed_with_payer(
+                &[ix],
+                Some(&keeper.pubkey()),
+                &[&keeper],
+                svm.latest_blockhash(),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            err.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::InvalidMint.into()
+                )
+            )
+        );
+
+        // 5. Wrong CPMM program -> InvalidCpmmProgram
+        svm.expire_blockhash();
+        let ix = build_rebalance_ix(
+            keeper.pubkey(),
+            position_pubkey,
+            vault_a_pubkey,
+            vault_b_pubkey,
+            overweight_wsol_oracle,
+            Pubkey::new_unique(),
+            amm_config,
+            WSOL_MINT,
+            USDC_MINT,
+        );
+        let err = svm
+            .send_transaction(Transaction::new_signed_with_payer(
+                &[ix],
+                Some(&keeper.pubkey()),
+                &[&keeper],
+                svm.latest_blockhash(),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            err.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::InvalidCpmmProgram.into()
+                )
+            )
+        );
     }
 }

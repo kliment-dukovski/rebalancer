@@ -14,22 +14,24 @@ import {
   type ProgramDerivedAddress,
 } from "@solana/kit";
 
-export type VaultSeeds = {
-  signer: Address;
+export type PositionSeeds = {
+  owner: Address;
 };
 
-export async function findVaultPda(
-  seeds: VaultSeeds,
+export async function findPositionPda(
+  seeds: PositionSeeds,
   config: { programAddress?: Address | undefined } = {},
 ): Promise<ProgramDerivedAddress> {
   const {
-    programAddress = "7qj1jjrPrj9FuT1rmgtCGV9yKA7PgqEvaXYf89DvXiZR" as Address<"7qj1jjrPrj9FuT1rmgtCGV9yKA7PgqEvaXYf89DvXiZR">,
+    programAddress = "Gp2QvxdGoYn5D4EY3ratHC6F4xEtJs46J3QxKTipztSQ" as Address<"Gp2QvxdGoYn5D4EY3ratHC6F4xEtJs46J3QxKTipztSQ">,
   } = config;
   return await getProgramDerivedAddress({
     programAddress,
     seeds: [
-      getBytesEncoder().encode(new Uint8Array([118, 97, 117, 108, 116])),
-      getAddressEncoder().encode(seeds.signer),
+      getBytesEncoder().encode(
+        new Uint8Array([112, 111, 115, 105, 116, 105, 111, 110]),
+      ),
+      getAddressEncoder().encode(seeds.owner),
     ],
   });
 }

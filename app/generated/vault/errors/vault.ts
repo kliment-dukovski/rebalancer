@@ -18,15 +18,84 @@ import { VAULT_PROGRAM_ADDRESS } from "../programs";
 export const VAULT_ERROR__VAULT_ALREADY_EXISTS = 0x1770; // 6000
 /** InvalidAmount: Invalid amount */
 export const VAULT_ERROR__INVALID_AMOUNT = 0x1771; // 6001
+/** InvalidMint: Invalid mint: Expected WSOL and USDC tokens */
+export const VAULT_ERROR__INVALID_MINT = 0x1772; // 6002
+/** InvalidInterval: Rebalance interval must be greater than zero */
+export const VAULT_ERROR__INVALID_INTERVAL = 0x1773; // 6003
+/** VaultNotEmpty: Both vaults must be empty before closing */
+export const VAULT_ERROR__VAULT_NOT_EMPTY = 0x1774; // 6004
+/** InvalidDriftThreshold: Drift threshold bps must be between 1 and 5000 */
+export const VAULT_ERROR__INVALID_DRIFT_THRESHOLD = 0x1775; // 6005
+/** InvalidMaxSlippage: Max slippage bps must be between 1 and 1000 */
+export const VAULT_ERROR__INVALID_MAX_SLIPPAGE = 0x1776; // 6006
+/** PositionPaused: Position is paused */
+export const VAULT_ERROR__POSITION_PAUSED = 0x1777; // 6007
+/** DriftBelowThreshold: Portfolio drift is below threshold */
+export const VAULT_ERROR__DRIFT_BELOW_THRESHOLD = 0x1778; // 6008
+/** SlippageExceeded: Swap output is below minimum amount out */
+export const VAULT_ERROR__SLIPPAGE_EXCEEDED = 0x1779; // 6009
+/** StaleOraclePrice: Oracle price is stale */
+export const VAULT_ERROR__STALE_ORACLE_PRICE = 0x177a; // 6010
+/** InvalidOraclePrice: Oracle price is invalid */
+export const VAULT_ERROR__INVALID_ORACLE_PRICE = 0x177b; // 6011
+/** OracleConfidenceTooWide: Oracle confidence interval is too wide */
+export const VAULT_ERROR__ORACLE_CONFIDENCE_TOO_WIDE = 0x177c; // 6012
+/** InvalidOracleAccount: Invalid oracle account */
+export const VAULT_ERROR__INVALID_ORACLE_ACCOUNT = 0x177d; // 6013
+/** InvalidPool: Invalid Raydium pool or vault accounts */
+export const VAULT_ERROR__INVALID_POOL = 0x177e; // 6014
+/** InvalidCpmmProgram: Invalid Raydium CPMM program */
+export const VAULT_ERROR__INVALID_CPMM_PROGRAM = 0x177f; // 6015
+/** MathOverflow: Arithmetic overflow */
+export const VAULT_ERROR__MATH_OVERFLOW = 0x1780; // 6016
+/** InvalidTimestamp: Current time is earlier than the last rebalance */
+export const VAULT_ERROR__INVALID_TIMESTAMP = 0x1781; // 6017
+/** RebalanceTooSoon: Rebalance interval has not elapsed */
+export const VAULT_ERROR__REBALANCE_TOO_SOON = 0x1782; // 6018
 
 export type VaultError =
-  typeof VAULT_ERROR__INVALID_AMOUNT | typeof VAULT_ERROR__VAULT_ALREADY_EXISTS;
+  | typeof VAULT_ERROR__DRIFT_BELOW_THRESHOLD
+  | typeof VAULT_ERROR__INVALID_AMOUNT
+  | typeof VAULT_ERROR__INVALID_CPMM_PROGRAM
+  | typeof VAULT_ERROR__INVALID_DRIFT_THRESHOLD
+  | typeof VAULT_ERROR__INVALID_INTERVAL
+  | typeof VAULT_ERROR__INVALID_MAX_SLIPPAGE
+  | typeof VAULT_ERROR__INVALID_MINT
+  | typeof VAULT_ERROR__INVALID_ORACLE_ACCOUNT
+  | typeof VAULT_ERROR__INVALID_ORACLE_PRICE
+  | typeof VAULT_ERROR__INVALID_POOL
+  | typeof VAULT_ERROR__INVALID_TIMESTAMP
+  | typeof VAULT_ERROR__MATH_OVERFLOW
+  | typeof VAULT_ERROR__ORACLE_CONFIDENCE_TOO_WIDE
+  | typeof VAULT_ERROR__POSITION_PAUSED
+  | typeof VAULT_ERROR__REBALANCE_TOO_SOON
+  | typeof VAULT_ERROR__SLIPPAGE_EXCEEDED
+  | typeof VAULT_ERROR__STALE_ORACLE_PRICE
+  | typeof VAULT_ERROR__VAULT_ALREADY_EXISTS
+  | typeof VAULT_ERROR__VAULT_NOT_EMPTY;
 
 let vaultErrorMessages: Record<VaultError, string> | undefined;
 if (process.env.NODE_ENV !== "production") {
   vaultErrorMessages = {
+    [VAULT_ERROR__DRIFT_BELOW_THRESHOLD]: `Portfolio drift is below threshold`,
     [VAULT_ERROR__INVALID_AMOUNT]: `Invalid amount`,
+    [VAULT_ERROR__INVALID_CPMM_PROGRAM]: `Invalid Raydium CPMM program`,
+    [VAULT_ERROR__INVALID_DRIFT_THRESHOLD]: `Drift threshold bps must be between 1 and 5000`,
+    [VAULT_ERROR__INVALID_INTERVAL]: `Rebalance interval must be greater than zero`,
+    [VAULT_ERROR__INVALID_MAX_SLIPPAGE]: `Max slippage bps must be between 1 and 1000`,
+    [VAULT_ERROR__INVALID_MINT]: `Invalid mint: Expected WSOL and USDC tokens`,
+    [VAULT_ERROR__INVALID_ORACLE_ACCOUNT]: `Invalid oracle account`,
+    [VAULT_ERROR__INVALID_ORACLE_PRICE]: `Oracle price is invalid`,
+    [VAULT_ERROR__INVALID_POOL]: `Invalid Raydium pool or vault accounts`,
+    [VAULT_ERROR__INVALID_TIMESTAMP]: `Current time is earlier than the last rebalance`,
+    [VAULT_ERROR__MATH_OVERFLOW]: `Arithmetic overflow`,
+    [VAULT_ERROR__ORACLE_CONFIDENCE_TOO_WIDE]: `Oracle confidence interval is too wide`,
+    [VAULT_ERROR__POSITION_PAUSED]: `Position is paused`,
+    [VAULT_ERROR__REBALANCE_TOO_SOON]: `Rebalance interval has not elapsed`,
+    [VAULT_ERROR__SLIPPAGE_EXCEEDED]: `Swap output is below minimum amount out`,
+    [VAULT_ERROR__STALE_ORACLE_PRICE]: `Oracle price is stale`,
     [VAULT_ERROR__VAULT_ALREADY_EXISTS]: `Vault already exists`,
+    [VAULT_ERROR__VAULT_NOT_EMPTY]: `Both vaults must be empty before closing`,
   };
 }
 

@@ -17,17 +17,47 @@ import {
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
-  parseDepositInstruction,
+  parseClosePositionInstruction,
+  parseOpenPositionInstruction,
+  parseRebalanceInstruction,
   parseWithdrawInstruction,
-  type ParsedDepositInstruction,
+  type ParsedClosePositionInstruction,
+  type ParsedOpenPositionInstruction,
+  type ParsedRebalanceInstruction,
   type ParsedWithdrawInstruction,
 } from "../instructions";
 
 export const VAULT_PROGRAM_ADDRESS =
-  "7qj1jjrPrj9FuT1rmgtCGV9yKA7PgqEvaXYf89DvXiZR" as Address<"7qj1jjrPrj9FuT1rmgtCGV9yKA7PgqEvaXYf89DvXiZR">;
+  "Gp2QvxdGoYn5D4EY3ratHC6F4xEtJs46J3QxKTipztSQ" as Address<"Gp2QvxdGoYn5D4EY3ratHC6F4xEtJs46J3QxKTipztSQ">;
+
+export enum VaultAccount {
+  Position,
+}
+
+export function identifyVaultAccount(
+  account: { data: ReadonlyUint8Array } | ReadonlyUint8Array,
+): VaultAccount {
+  const data = "data" in account ? account.data : account;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([170, 188, 143, 228, 122, 64, 247, 208]),
+      ),
+      0,
+    )
+  ) {
+    return VaultAccount.Position;
+  }
+  throw new Error(
+    "The provided account could not be identified as a vault account.",
+  );
+}
 
 export enum VaultInstruction {
-  Deposit,
+  ClosePosition,
+  OpenPosition,
+  Rebalance,
   Withdraw,
 }
 
@@ -39,12 +69,34 @@ export function identifyVaultInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([242, 35, 198, 137, 82, 225, 242, 182]),
+        new Uint8Array([123, 134, 81, 0, 49, 68, 98, 98]),
       ),
       0,
     )
   ) {
-    return VaultInstruction.Deposit;
+    return VaultInstruction.ClosePosition;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([135, 128, 47, 77, 15, 152, 240, 49]),
+      ),
+      0,
+    )
+  ) {
+    return VaultInstruction.OpenPosition;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([108, 158, 77, 9, 210, 52, 88, 62]),
+      ),
+      0,
+    )
+  ) {
+    return VaultInstruction.Rebalance;
   }
   if (
     containsBytes(
@@ -63,11 +115,17 @@ export function identifyVaultInstruction(
 }
 
 export type ParsedVaultInstruction<
-  TProgram extends string = "7qj1jjrPrj9FuT1rmgtCGV9yKA7PgqEvaXYf89DvXiZR",
+  TProgram extends string = "Gp2QvxdGoYn5D4EY3ratHC6F4xEtJs46J3QxKTipztSQ",
 > =
   | ({
-      instructionType: VaultInstruction.Deposit;
-    } & ParsedDepositInstruction<TProgram>)
+      instructionType: VaultInstruction.ClosePosition;
+    } & ParsedClosePositionInstruction<TProgram>)
+  | ({
+      instructionType: VaultInstruction.OpenPosition;
+    } & ParsedOpenPositionInstruction<TProgram>)
+  | ({
+      instructionType: VaultInstruction.Rebalance;
+    } & ParsedRebalanceInstruction<TProgram>)
   | ({
       instructionType: VaultInstruction.Withdraw;
     } & ParsedWithdrawInstruction<TProgram>);
@@ -77,11 +135,25 @@ export function parseVaultInstruction<TProgram extends string>(
 ): ParsedVaultInstruction<TProgram> {
   const instructionType = identifyVaultInstruction(instruction);
   switch (instructionType) {
-    case VaultInstruction.Deposit: {
+    case VaultInstruction.ClosePosition: {
       assertIsInstructionWithAccounts(instruction);
       return {
-        instructionType: VaultInstruction.Deposit,
-        ...parseDepositInstruction(instruction),
+        instructionType: VaultInstruction.ClosePosition,
+        ...parseClosePositionInstruction(instruction),
+      };
+    }
+    case VaultInstruction.OpenPosition: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: VaultInstruction.OpenPosition,
+        ...parseOpenPositionInstruction(instruction),
+      };
+    }
+    case VaultInstruction.Rebalance: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: VaultInstruction.Rebalance,
+        ...parseRebalanceInstruction(instruction),
       };
     }
     case VaultInstruction.Withdraw: {
