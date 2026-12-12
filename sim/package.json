@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "setup": "tsx src/setup.ts",
+    "open-position": "tsx src/open-position.ts",
     "replay": "tsx src/replay.ts",
     "typecheck": "tsc --noEmit"
   },

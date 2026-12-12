@@ -47,7 +47,8 @@ async function airdropIfNeeded(
   const balance = await connection.getBalance(pubkey);
   const targetLamports = Math.ceil(minSol) * LAMPORTS_PER_SOL;
   if (balance >= targetLamports) return;
-  const sig = await connection.requestAirdrop(pubkey, targetLamports - balance);
+  const amount = Math.max(targetLamports - balance, LAMPORTS_PER_SOL);
+  const sig = await connection.requestAirdrop(pubkey, amount);
   await connection.confirmTransaction(sig, "confirmed");
 }
 
@@ -144,55 +145,78 @@ async function createAndFundWsolUsdcPool(params: {
   const [token0Mint, token1Mint] = sortMints(WSOL_MINT, USDC_MINT);
   const baseIsToken0 = token0Mint.equals(WSOL_MINT);
 
-  const ammConfig = deriveAmmConfig(0);
-  const pdas = derivePoolPdas(token0Mint, token1Mint, ammConfig);
+  let ammConfig = deriveAmmConfig(0);
+  let pdas = derivePoolPdas(token0Mint, token1Mint, ammConfig);
+  let foundFreeSlot = false;
 
-  const quoteHuman = INITIAL_QUOTE_LIQUIDITY_USDC;
-  const baseHuman = quoteHuman / initialPrice;
+  for (let idx = 0; idx <= 20; idx++) {
+    const candidateConfig = deriveAmmConfig(idx);
+    const configInfo = await connection.getAccountInfo(candidateConfig);
+    if (!configInfo) continue;
 
-  const baseRaw = toRawAmount(baseHuman, TOKEN_DECIMALS.WSOL);
-  const quoteRaw = toRawAmount(quoteHuman, TOKEN_DECIMALS.USDC);
+    const candidatePdas = derivePoolPdas(token0Mint, token1Mint, candidateConfig);
+    const poolInfo = await connection.getAccountInfo(candidatePdas.poolState);
+    if (!poolInfo) {
+      ammConfig = candidateConfig;
+      pdas = candidatePdas;
+      foundFreeSlot = true;
+      console.log(`Using Raydium ammConfig index ${idx} (${ammConfig.toBase58()})`);
+      break;
+    }
+  }
 
-  const initAmount0 = baseIsToken0 ? baseRaw : quoteRaw;
-  const initAmount1 = baseIsToken0 ? quoteRaw : baseRaw;
+  if (!foundFreeSlot) {
+    console.log(
+      `No free ammConfig slot found; reusing existing WSOL/USDC pool (${pdas.poolState.toBase58()})`
+    );
+  } else {
+    const quoteHuman = INITIAL_QUOTE_LIQUIDITY_USDC;
+    const baseHuman = quoteHuman / initialPrice;
 
-  const creatorWsolAta = await wrapSol(connection, admin, admin.publicKey, baseRaw);
-  const creatorUsdcAta = await setTokenAccountViaSurfpool(
-    RPC_URL,
-    admin.publicKey,
-    USDC_MINT,
-    quoteRaw
-  );
+    const baseRaw = toRawAmount(baseHuman, TOKEN_DECIMALS.WSOL);
+    const quoteRaw = toRawAmount(quoteHuman, TOKEN_DECIMALS.USDC);
 
-  const creatorToken0 = baseIsToken0 ? creatorWsolAta : creatorUsdcAta;
-  const creatorToken1 = baseIsToken0 ? creatorUsdcAta : creatorWsolAta;
+    const initAmount0 = baseIsToken0 ? baseRaw : quoteRaw;
+    const initAmount1 = baseIsToken0 ? quoteRaw : baseRaw;
 
-  const creatorLpToken = getAssociatedTokenAddressSync(
-    pdas.lpMint,
-    admin.publicKey
-  );
+    const creatorWsolAta = await wrapSol(connection, admin, admin.publicKey, baseRaw);
+    const creatorUsdcAta = await setTokenAccountViaSurfpool(
+      RPC_URL,
+      admin.publicKey,
+      USDC_MINT,
+      quoteRaw
+    );
 
-  const ix = buildInitializeIx({
-    creator: admin.publicKey,
-    pdas,
-    token0Mint,
-    token1Mint,
-    creatorToken0,
-    creatorToken1,
-    creatorLpToken,
-    initAmount0,
-    initAmount1,
-    openTime: 0n,
-  });
+    const creatorToken0 = baseIsToken0 ? creatorWsolAta : creatorUsdcAta;
+    const creatorToken1 = baseIsToken0 ? creatorUsdcAta : creatorWsolAta;
 
-  const tx = new Transaction().add(ix);
-  const sig = await sendAndConfirmTransaction(connection, tx, [admin], {
-    commitment: "confirmed",
-  });
+    const creatorLpToken = getAssociatedTokenAddressSync(
+      pdas.lpMint,
+      admin.publicKey
+    );
 
-  console.log(
-    `Initialized WSOL/USDC pool (${pdas.poolState.toBase58()}) at ${initialPrice.toFixed(2)} USDC | tx=${sig}`
-  );
+    const ix = buildInitializeIx({
+      creator: admin.publicKey,
+      pdas,
+      token0Mint,
+      token1Mint,
+      creatorToken0,
+      creatorToken1,
+      creatorLpToken,
+      initAmount0,
+      initAmount1,
+      openTime: 0n,
+    });
+
+    const tx = new Transaction().add(ix);
+    const sig = await sendAndConfirmTransaction(connection, tx, [admin], {
+      commitment: "confirmed",
+    });
+
+    console.log(
+      `Initialized WSOL/USDC pool (${pdas.poolState.toBase58()}) at ${initialPrice.toFixed(2)} USDC | tx=${sig}`
+    );
+  }
 
   return {
     name: "WSOL/USDC",
