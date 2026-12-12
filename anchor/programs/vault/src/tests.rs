@@ -1,9 +1,11 @@
 mod tests {
     use crate::constants::{USDC_MINT, WSOL_MINT};
     use crate::ID as PROGRAM_ID;
+    use anchor_lang::prelude::Clock;
     use anchor_lang::solana_program::{program_option::COption, program_pack::Pack};
     use anchor_lang::system_program;
     use anchor_lang::AccountDeserialize;
+    use anchor_lang::AccountSerialize;
     use anchor_lang::{InstructionData, ToAccountMetas};
     use anchor_spl::token::spl_token;
     use litesvm::LiteSVM;
@@ -150,6 +152,121 @@ mod tests {
         let result = svm.send_transaction(tx);
 
         assert!(result.is_ok(), "Open position failed: {:?}", result);
+
+        let early_rebalance_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Rebalance {
+                keeper: owner.pubkey(),
+                position: position_pubkey,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Rebalance {}.data(),
+        };
+
+        let early_tx = Transaction::new_signed_with_payer(
+            &[early_rebalance_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            svm.latest_blockhash(),
+        );
+
+        let error = svm.send_transaction(early_tx).unwrap_err();
+
+        assert_eq!(
+            error.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::RebalanceTooSoon.into(),
+                ),
+            )
+        );
+
+        let mut clock = svm.get_sysvar::<Clock>();
+        clock.unix_timestamp += interval_seconds as i64;
+        svm.set_sysvar(&clock);
+
+        svm.expire_blockhash();
+        let blockhash = svm.latest_blockhash();
+
+        let eligible_rebalance_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Rebalance {
+                keeper: owner.pubkey(),
+                position: position_pubkey,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Rebalance {}.data(),
+        };
+
+        let eligible_tx = Transaction::new_signed_with_payer(
+            &[eligible_rebalance_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            blockhash,
+        );
+
+        let result = svm.send_transaction(eligible_tx);
+        assert!(
+            result.is_ok(),
+            "Rebalance eligibility check failed: {:?}",
+            result
+        );
+
+        let mut paused_account = svm.get_account(&position_pubkey).unwrap();
+
+        let mut paused_position =
+            crate::state::Position::try_deserialize(&mut paused_account.data.as_slice()).unwrap();
+
+        paused_position.paused = true;
+
+        paused_position
+            .try_serialize(&mut &mut paused_account.data[..])
+            .unwrap();
+
+        svm.set_account(position_pubkey, paused_account).unwrap();
+
+        svm.expire_blockhash();
+        let blockhash = svm.latest_blockhash();
+
+        let paused_rebalance_ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: crate::accounts::Rebalance {
+                keeper: owner.pubkey(),
+                position: position_pubkey,
+            }
+            .to_account_metas(None),
+            data: crate::instruction::Rebalance {}.data(),
+        };
+
+        let paused_tx = Transaction::new_signed_with_payer(
+            &[paused_rebalance_ix],
+            Some(&owner.pubkey()),
+            &[&owner],
+            blockhash,
+        );
+
+        let error = svm.send_transaction(paused_tx).unwrap_err();
+
+        assert_eq!(
+            error.err,
+            solana_sdk::transaction::TransactionError::InstructionError(
+                0,
+                solana_sdk::instruction::InstructionError::Custom(
+                    crate::errors::VaultError::PositionPaused.into(),
+                ),
+            )
+        );
+
+        let mut restored_account = svm.get_account(&position_pubkey).unwrap();
+
+        paused_position.paused = false;
+
+        paused_position
+            .try_serialize(&mut &mut restored_account.data[..])
+            .unwrap();
+
+        svm.set_account(position_pubkey, restored_account).unwrap();
 
         let vault_a = svm.get_account(&vault_a_pubkey).unwrap();
         let vault_b = svm.get_account(&vault_b_pubkey).unwrap();

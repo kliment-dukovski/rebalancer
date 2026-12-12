@@ -12,7 +12,7 @@ pub use instructions::*;
 #[cfg(test)]
 mod tests;
 
-declare_id!("Co9pZUC7kSshMoBEock5fnDa75gAuDTsv53XV8ob5qc1");
+declare_id!("Gp2QvxdGoYn5D4EY3ratHC6F4xEtJs46J3QxKTipztSQ");
 
 #[program]
 pub mod vault {
@@ -50,5 +50,9 @@ pub mod vault {
 
     pub fn close_position(ctx: Context<ClosePosition>) -> Result<()> {
         instructions::close_position_handler(ctx)
+    }
+
+    pub fn rebalance(ctx: Context<Rebalance>) -> Result<()> {
+        instructions::rebalance_handler(ctx)
     }
 }
