@@ -177,14 +177,16 @@ function AllocationBar({
   value,
   purple = false,
 }: {
-  value: number;
+  value: number | null;
   purple?: boolean;
 }) {
   return (
     <div className="allocation-cell">
-      <span className="mono">{count(value, 1)}%</span>
+      <span className="mono">
+        {value === null ? "—" : `${count(value, 1)}%`}
+      </span>
       <div className={`allocation-track ${purple ? "purple" : ""}`}>
-        <i style={{ width: `${value}%` }} />
+        <i style={{ width: `${value ?? 0}%` }} />
       </div>
     </div>
   );
@@ -312,6 +314,12 @@ export function RebalancerDashboard() {
       ? "withdraw"
       : "open";
   const unavailable = !m.demoMode && (!m.wallet.wallet || !m.live);
+  const hasAllocation =
+    m.exists &&
+    !unavailable &&
+    m.price !== null &&
+    m.total !== null &&
+    m.total > 0;
   const displayedTotal = unavailable
     ? "—"
     : m.exists && m.total !== null
@@ -722,7 +730,7 @@ export function RebalancerDashboard() {
                         </td>
                         <td>
                           <AllocationBar
-                            value={m.exists && m.price ? m.weight : 0}
+                            value={hasAllocation ? m.weight : null}
                             purple
                           />
                         </td>
@@ -750,7 +758,7 @@ export function RebalancerDashboard() {
                         </td>
                         <td>
                           <AllocationBar
-                            value={m.exists && m.price ? 100 - m.weight : 0}
+                            value={hasAllocation ? 100 - m.weight : null}
                           />
                         </td>
                       </tr>
@@ -771,11 +779,13 @@ export function RebalancerDashboard() {
                         ? "Both assets have been withdrawn"
                         : m.paused
                           ? "Position is paused"
-                          : m.ready
-                            ? "Your portfolio is ready to rebalance"
-                            : m.remaining
-                              ? "Let your strategy do the waiting"
-                              : "Your allocation is within its target band"}
+                          : !hasAllocation
+                            ? "Price unavailable"
+                            : m.ready
+                              ? "Your portfolio is ready to rebalance"
+                              : m.remaining
+                                ? "Let your strategy do the waiting"
+                                : "Your allocation is within its target band"}
                   </h3>
                   <p>
                     {!m.exists
@@ -785,10 +795,12 @@ export function RebalancerDashboard() {
                         : `Minimum interval ${m.interval < 60 ? `${m.interval}s` : `${count(m.interval / 60, 1)} min`} · ${count(m.threshold)}% drift threshold · ${count(m.slippage)}% maximum slippage`}
                   </p>
                 </div>
-                <div className="strategy-timer">
-                  <Icon name="clock" size={16} />
-                  {countdown}
-                </div>
+                {m.exists && !empty && (
+                  <div className="strategy-timer">
+                    <Icon name="clock" size={16} />
+                    {countdown}
+                  </div>
+                )}
                 <button
                   className="button primary"
                   disabled={
@@ -1279,18 +1291,18 @@ function PriceChart({
   const sample =
     range === "1D"
       ? [
-          33, 34, 31, 36, 34, 40, 39, 45, 41, 48, 46, 54, 50, 61, 57, 64, 61,
-          69, 64, 73, 70, 78,
-        ]
+        33, 34, 31, 36, 34, 40, 39, 45, 41, 48, 46, 54, 50, 61, 57, 64, 61,
+        69, 64, 73, 70, 78,
+      ]
       : range === "1M"
         ? [
-            15, 22, 19, 36, 32, 26, 30, 40, 35, 45, 38, 52, 44, 58, 48, 60, 54,
-            72, 62, 77, 68, 82,
-          ]
+          15, 22, 19, 36, 32, 26, 30, 40, 35, 45, 38, 52, 44, 58, 48, 60, 54,
+          72, 62, 77, 68, 82,
+        ]
         : [
-            25, 24, 32, 27, 36, 35, 30, 45, 38, 47, 42, 53, 51, 58, 48, 62, 58,
-            71, 65, 75, 70, 80,
-          ];
+          25, 24, 32, 27, 36, 35, 30, 45, 38, 47, 42, 53, 51, 58, 48, 62, 58,
+          71, 65, 75, 70, 80,
+        ];
   const raw = demo ? sample : history.map((p) => p.value);
   if (!active || raw.length < 2)
     return (
