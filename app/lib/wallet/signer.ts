@@ -8,6 +8,59 @@ import {
 } from "@solana/kit";
 import type { WalletSession } from "./types";
 
+async function simulateOnSurfpool(wireBytes: Uint8Array): Promise<void> {
+  const transaction = btoa(
+    Array.from(wireBytes, (byte) => String.fromCharCode(byte)).join("")
+  );
+
+  const response = await fetch("http://127.0.0.1:8899", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "simulateTransaction",
+      params: [
+        transaction,
+        {
+          encoding: "base64",
+          sigVerify: false,
+          replaceRecentBlockhash: false,
+          commitment: "processed",
+        },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Surfpool simulation HTTP error: ${response.status}`);
+  }
+
+  const result = await response.json();
+
+  if (result.error) {
+    throw new Error(
+      `Surfpool simulation RPC error: ${result.error.message}`
+    );
+  }
+
+  if (!result.result?.value) {
+    throw new Error("Surfpool returned no simulation result.");
+  }
+
+  const simulation = result.result.value;
+
+  if (simulation.err !== null) {
+    const logs = (simulation.logs ?? []).join("\n");
+
+    throw new Error(
+      `Local simulation failed: ${JSON.stringify(simulation.err)}\n${logs}`
+    );
+  }
+
+  console.info("Surfpool simulation passed.", simulation.logs);
+}
+
 function createSendingSigner(
   session: WalletSession,
   chain: string
@@ -51,6 +104,10 @@ function createModifyingSigner(
           const wireBytes = new Uint8Array(
             encoder.encode(tx as Parameters<(typeof encoder)["encode"]>[0])
           );
+          if (chain === "solana:localnet") {
+            await simulateOnSurfpool(wireBytes);
+          }
+
           const signedBytes = await session.signTransaction!(wireBytes, chain);
           const signedTx = decoder.decode(signedBytes);
           // Return the full decoded transaction — preserving whatever the
@@ -61,9 +118,9 @@ function createModifyingSigner(
             ...signedTx,
             ...("lifetimeConstraint" in (tx as Record<string, unknown>)
               ? {
-                  lifetimeConstraint: (tx as Record<string, unknown>)
-                    .lifetimeConstraint,
-                }
+                lifetimeConstraint: (tx as Record<string, unknown>)
+                  .lifetimeConstraint,
+              }
               : {}),
           });
         })
