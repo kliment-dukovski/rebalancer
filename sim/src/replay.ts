@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  SYSVAR_CLOCK_PUBKEY,
+} from "@solana/web3.js";
 import { parse } from "csv-parse/sync";
 import { arbitragePool } from "./arb.js";
 import { PATHS } from "./config.js";
@@ -25,6 +30,65 @@ function readPrices(): PriceTick[] {
   }));
 }
 
+async function advanceLocalClock(connection: Connection): Promise<void> {
+  const endpoint = new URL(connection.rpcEndpoint);
+
+  if (
+    !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)
+  ) {
+    throw new Error("Clock advancement is only allowed on local Surfpool.");
+  }
+
+  const clock = await connection.getAccountInfo(
+    SYSVAR_CLOCK_PUBKEY,
+    "processed"
+  );
+
+  if (!clock || clock.data.length < 40) {
+    throw new Error("Could not read the Surfpool clock.");
+  }
+
+  const currentSeconds = clock.data.readBigInt64LE(32);
+  const targetSeconds = currentSeconds + 86_400n;
+
+  const response = await fetch(connection.rpcEndpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "surfnet_timeTravel",
+      params: [
+        {
+          absoluteTimestamp: Number(targetSeconds) * 1000,
+        },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Time travel HTTP error: ${response.status}`);
+  }
+
+  const result = await response.json();
+
+  if (result.error) {
+    throw new Error(`Time travel failed: ${result.error.message}`);
+  }
+
+  const updatedClock = await connection.getAccountInfo(
+    SYSVAR_CLOCK_PUBKEY,
+    "processed"
+  );
+
+  if (
+    !updatedClock ||
+    updatedClock.data.readBigInt64LE(32) < targetSeconds
+  ) {
+    throw new Error("Surfpool did not advance its clock as expected.");
+  }
+}
+
 async function main(): Promise<void> {
   if (!fs.existsSync(PATHS.stateJson)) {
     throw new Error(
@@ -33,7 +97,7 @@ async function main(): Promise<void> {
   }
 
   const state = JSON.parse(fs.readFileSync(PATHS.stateJson, "utf8")) as SimState;
-  const connection = new Connection(state.rpcUrl, "confirmed");
+  let connection = new Connection(state.rpcUrl, "confirmed");
   const arbBot = loadKeypair(PATHS.arbBotKeypair);
   const positionOwner = new PublicKey(
     process.env.REBALANCE_OWNER ?? state.adminPubkey
@@ -52,6 +116,10 @@ async function main(): Promise<void> {
 
   for (let i = 0; i < ticks.length; i++) {
     const tick = ticks[i];
+
+    await advanceLocalClock(connection);
+
+    connection = new Connection(state.rpcUrl, "confirmed");
 
     const solRes = await arbitragePool({
       connection,
@@ -99,8 +167,8 @@ async function main(): Promise<void> {
     if (i % 10 === 0 || i === ticks.length - 1) {
       console.log(
         `Tick ${String(i).padStart(2, "0")}/${ticks.length - 1} (${tick.timestamp.slice(0, 10)}) | ` +
-          `SOL: target=${tick.SOL.toFixed(2)} pool=${solRes.poolPriceAfter.toFixed(2)} (${solRes.errBps.toFixed(1)} bps) | ` +
-          `rebalance=${rebalanceRes.rebalanced ? "YES" : rebalanceRes.reason ?? "no"}`
+        `SOL: target=${tick.SOL.toFixed(2)} pool=${solRes.poolPriceAfter.toFixed(2)} (${solRes.errBps.toFixed(1)} bps) | ` +
+        `rebalance=${rebalanceRes.rebalanced ? "YES" : rebalanceRes.reason ?? "no"}`
       );
     }
   }
