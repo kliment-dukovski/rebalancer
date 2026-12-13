@@ -14,6 +14,8 @@ import {
   getBytesEncoder,
   getStructDecoder,
   getStructEncoder,
+  getU64Decoder,
+  getU64Encoder,
   transformEncoder,
   type AccountMeta,
   type AccountSignerMeta,
@@ -25,12 +27,12 @@ import {
   type InstructionWithAccounts,
   type InstructionWithData,
   type ReadonlyAccount,
+  type ReadonlySignerAccount,
   type ReadonlyUint8Array,
   type TransactionSigner,
   type WritableAccount,
-  type WritableSignerAccount,
 } from "@solana/kit";
-import { findVaultPda } from "../pdas";
+import { findPositionPda, findVaultAPda, findVaultBPda } from "../pdas";
 import { VAULT_PROGRAM_ADDRESS } from "../programs";
 import {
   expectAddress,
@@ -48,36 +50,71 @@ export function getWithdrawDiscriminatorBytes() {
 
 export type WithdrawInstruction<
   TProgram extends string = typeof VAULT_PROGRAM_ADDRESS,
-  TAccountSigner extends string | AccountMeta<string> = string,
-  TAccountVault extends string | AccountMeta<string> = string,
-  TAccountSystemProgram extends string | AccountMeta<string> =
-    "11111111111111111111111111111111",
+  TAccountOwner extends string | AccountMeta<string> = string,
+  TAccountPosition extends string | AccountMeta<string> = string,
+  TAccountVaultA extends string | AccountMeta<string> = string,
+  TAccountVaultB extends string | AccountMeta<string> = string,
+  TAccountOwnerTokenA extends string | AccountMeta<string> = string,
+  TAccountOwnerTokenB extends string | AccountMeta<string> = string,
+  TAccountMintA extends string | AccountMeta<string> = string,
+  TAccountMintB extends string | AccountMeta<string> = string,
+  TAccountTokenProgram extends string | AccountMeta<string> =
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
   InstructionWithAccounts<
     [
-      TAccountSigner extends string
-        ? WritableSignerAccount<TAccountSigner> &
-            AccountSignerMeta<TAccountSigner>
-        : TAccountSigner,
-      TAccountVault extends string
-        ? WritableAccount<TAccountVault>
-        : TAccountVault,
-      TAccountSystemProgram extends string
-        ? ReadonlyAccount<TAccountSystemProgram>
-        : TAccountSystemProgram,
+      TAccountOwner extends string
+        ? ReadonlySignerAccount<TAccountOwner> &
+            AccountSignerMeta<TAccountOwner>
+        : TAccountOwner,
+      TAccountPosition extends string
+        ? ReadonlyAccount<TAccountPosition>
+        : TAccountPosition,
+      TAccountVaultA extends string
+        ? WritableAccount<TAccountVaultA>
+        : TAccountVaultA,
+      TAccountVaultB extends string
+        ? WritableAccount<TAccountVaultB>
+        : TAccountVaultB,
+      TAccountOwnerTokenA extends string
+        ? WritableAccount<TAccountOwnerTokenA>
+        : TAccountOwnerTokenA,
+      TAccountOwnerTokenB extends string
+        ? WritableAccount<TAccountOwnerTokenB>
+        : TAccountOwnerTokenB,
+      TAccountMintA extends string
+        ? ReadonlyAccount<TAccountMintA>
+        : TAccountMintA,
+      TAccountMintB extends string
+        ? ReadonlyAccount<TAccountMintB>
+        : TAccountMintB,
+      TAccountTokenProgram extends string
+        ? ReadonlyAccount<TAccountTokenProgram>
+        : TAccountTokenProgram,
       ...TRemainingAccounts,
     ]
   >;
 
-export type WithdrawInstructionData = { discriminator: ReadonlyUint8Array };
+export type WithdrawInstructionData = {
+  discriminator: ReadonlyUint8Array;
+  withdrawAmountA: bigint;
+  withdrawAmountB: bigint;
+};
 
-export type WithdrawInstructionDataArgs = {};
+export type WithdrawInstructionDataArgs = {
+  withdrawAmountA: number | bigint;
+  withdrawAmountB: number | bigint;
+};
 
 export function getWithdrawInstructionDataEncoder(): FixedSizeEncoder<WithdrawInstructionDataArgs> {
   return transformEncoder(
-    getStructEncoder([["discriminator", fixEncoderSize(getBytesEncoder(), 8)]]),
+    getStructEncoder([
+      ["discriminator", fixEncoderSize(getBytesEncoder(), 8)],
+      ["withdrawAmountA", getU64Encoder()],
+      ["withdrawAmountB", getU64Encoder()],
+    ]),
     (value) => ({ ...value, discriminator: WITHDRAW_DISCRIMINATOR }),
   );
 }
@@ -85,6 +122,8 @@ export function getWithdrawInstructionDataEncoder(): FixedSizeEncoder<WithdrawIn
 export function getWithdrawInstructionDataDecoder(): FixedSizeDecoder<WithdrawInstructionData> {
   return getStructDecoder([
     ["discriminator", fixDecoderSize(getBytesDecoder(), 8)],
+    ["withdrawAmountA", getU64Decoder()],
+    ["withdrawAmountB", getU64Decoder()],
   ]);
 }
 
@@ -99,33 +138,65 @@ export function getWithdrawInstructionDataCodec(): FixedSizeCodec<
 }
 
 export type WithdrawAsyncInput<
-  TAccountSigner extends string = string,
-  TAccountVault extends string = string,
-  TAccountSystemProgram extends string = string,
+  TAccountOwner extends string = string,
+  TAccountPosition extends string = string,
+  TAccountVaultA extends string = string,
+  TAccountVaultB extends string = string,
+  TAccountOwnerTokenA extends string = string,
+  TAccountOwnerTokenB extends string = string,
+  TAccountMintA extends string = string,
+  TAccountMintB extends string = string,
+  TAccountTokenProgram extends string = string,
 > = {
-  signer: TransactionSigner<TAccountSigner>;
-  vault?: Address<TAccountVault>;
-  systemProgram?: Address<TAccountSystemProgram>;
+  owner: TransactionSigner<TAccountOwner>;
+  position?: Address<TAccountPosition>;
+  vaultA?: Address<TAccountVaultA>;
+  vaultB?: Address<TAccountVaultB>;
+  ownerTokenA: Address<TAccountOwnerTokenA>;
+  ownerTokenB: Address<TAccountOwnerTokenB>;
+  mintA: Address<TAccountMintA>;
+  mintB: Address<TAccountMintB>;
+  tokenProgram?: Address<TAccountTokenProgram>;
+  withdrawAmountA: WithdrawInstructionDataArgs["withdrawAmountA"];
+  withdrawAmountB: WithdrawInstructionDataArgs["withdrawAmountB"];
 };
 
 export async function getWithdrawInstructionAsync<
-  TAccountSigner extends string,
-  TAccountVault extends string,
-  TAccountSystemProgram extends string,
+  TAccountOwner extends string,
+  TAccountPosition extends string,
+  TAccountVaultA extends string,
+  TAccountVaultB extends string,
+  TAccountOwnerTokenA extends string,
+  TAccountOwnerTokenB extends string,
+  TAccountMintA extends string,
+  TAccountMintB extends string,
+  TAccountTokenProgram extends string,
   TProgramAddress extends Address = typeof VAULT_PROGRAM_ADDRESS,
 >(
   input: WithdrawAsyncInput<
-    TAccountSigner,
-    TAccountVault,
-    TAccountSystemProgram
+    TAccountOwner,
+    TAccountPosition,
+    TAccountVaultA,
+    TAccountVaultB,
+    TAccountOwnerTokenA,
+    TAccountOwnerTokenB,
+    TAccountMintA,
+    TAccountMintB,
+    TAccountTokenProgram
   >,
   config?: { programAddress?: TProgramAddress },
 ): Promise<
   WithdrawInstruction<
     TProgramAddress,
-    TAccountSigner,
-    TAccountVault,
-    TAccountSystemProgram
+    TAccountOwner,
+    TAccountPosition,
+    TAccountVaultA,
+    TAccountVaultB,
+    TAccountOwnerTokenA,
+    TAccountOwnerTokenB,
+    TAccountMintA,
+    TAccountMintB,
+    TAccountTokenProgram
   >
 > {
   // Program address.
@@ -133,101 +204,193 @@ export async function getWithdrawInstructionAsync<
 
   // Original accounts.
   const originalAccounts = {
-    signer: { value: input.signer ?? null, isWritable: true },
-    vault: { value: input.vault ?? null, isWritable: true },
-    systemProgram: { value: input.systemProgram ?? null, isWritable: false },
+    owner: { value: input.owner ?? null, isWritable: false },
+    position: { value: input.position ?? null, isWritable: false },
+    vaultA: { value: input.vaultA ?? null, isWritable: true },
+    vaultB: { value: input.vaultB ?? null, isWritable: true },
+    ownerTokenA: { value: input.ownerTokenA ?? null, isWritable: true },
+    ownerTokenB: { value: input.ownerTokenB ?? null, isWritable: true },
+    mintA: { value: input.mintA ?? null, isWritable: false },
+    mintB: { value: input.mintB ?? null, isWritable: false },
+    tokenProgram: { value: input.tokenProgram ?? null, isWritable: false },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
     ResolvedAccount
   >;
 
+  // Original args.
+  const args = { ...input };
+
   // Resolve default values.
-  if (!accounts.vault.value) {
-    accounts.vault.value = await findVaultPda({
-      signer: expectAddress(accounts.signer.value),
+  if (!accounts.position.value) {
+    accounts.position.value = await findPositionPda({
+      owner: expectAddress(accounts.owner.value),
     });
   }
-  if (!accounts.systemProgram.value) {
-    accounts.systemProgram.value =
-      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  if (!accounts.vaultA.value) {
+    accounts.vaultA.value = await findVaultAPda({
+      position: expectAddress(accounts.position.value),
+    });
+  }
+  if (!accounts.vaultB.value) {
+    accounts.vaultB.value = await findVaultBPda({
+      position: expectAddress(accounts.position.value),
+    });
+  }
+  if (!accounts.tokenProgram.value) {
+    accounts.tokenProgram.value =
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
 
   const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
   return Object.freeze({
     accounts: [
-      getAccountMeta(accounts.signer),
-      getAccountMeta(accounts.vault),
-      getAccountMeta(accounts.systemProgram),
+      getAccountMeta(accounts.owner),
+      getAccountMeta(accounts.position),
+      getAccountMeta(accounts.vaultA),
+      getAccountMeta(accounts.vaultB),
+      getAccountMeta(accounts.ownerTokenA),
+      getAccountMeta(accounts.ownerTokenB),
+      getAccountMeta(accounts.mintA),
+      getAccountMeta(accounts.mintB),
+      getAccountMeta(accounts.tokenProgram),
     ],
-    data: getWithdrawInstructionDataEncoder().encode({}),
+    data: getWithdrawInstructionDataEncoder().encode(
+      args as WithdrawInstructionDataArgs,
+    ),
     programAddress,
   } as WithdrawInstruction<
     TProgramAddress,
-    TAccountSigner,
-    TAccountVault,
-    TAccountSystemProgram
+    TAccountOwner,
+    TAccountPosition,
+    TAccountVaultA,
+    TAccountVaultB,
+    TAccountOwnerTokenA,
+    TAccountOwnerTokenB,
+    TAccountMintA,
+    TAccountMintB,
+    TAccountTokenProgram
   >);
 }
 
 export type WithdrawInput<
-  TAccountSigner extends string = string,
-  TAccountVault extends string = string,
-  TAccountSystemProgram extends string = string,
+  TAccountOwner extends string = string,
+  TAccountPosition extends string = string,
+  TAccountVaultA extends string = string,
+  TAccountVaultB extends string = string,
+  TAccountOwnerTokenA extends string = string,
+  TAccountOwnerTokenB extends string = string,
+  TAccountMintA extends string = string,
+  TAccountMintB extends string = string,
+  TAccountTokenProgram extends string = string,
 > = {
-  signer: TransactionSigner<TAccountSigner>;
-  vault: Address<TAccountVault>;
-  systemProgram?: Address<TAccountSystemProgram>;
+  owner: TransactionSigner<TAccountOwner>;
+  position: Address<TAccountPosition>;
+  vaultA: Address<TAccountVaultA>;
+  vaultB: Address<TAccountVaultB>;
+  ownerTokenA: Address<TAccountOwnerTokenA>;
+  ownerTokenB: Address<TAccountOwnerTokenB>;
+  mintA: Address<TAccountMintA>;
+  mintB: Address<TAccountMintB>;
+  tokenProgram?: Address<TAccountTokenProgram>;
+  withdrawAmountA: WithdrawInstructionDataArgs["withdrawAmountA"];
+  withdrawAmountB: WithdrawInstructionDataArgs["withdrawAmountB"];
 };
 
 export function getWithdrawInstruction<
-  TAccountSigner extends string,
-  TAccountVault extends string,
-  TAccountSystemProgram extends string,
+  TAccountOwner extends string,
+  TAccountPosition extends string,
+  TAccountVaultA extends string,
+  TAccountVaultB extends string,
+  TAccountOwnerTokenA extends string,
+  TAccountOwnerTokenB extends string,
+  TAccountMintA extends string,
+  TAccountMintB extends string,
+  TAccountTokenProgram extends string,
   TProgramAddress extends Address = typeof VAULT_PROGRAM_ADDRESS,
 >(
-  input: WithdrawInput<TAccountSigner, TAccountVault, TAccountSystemProgram>,
+  input: WithdrawInput<
+    TAccountOwner,
+    TAccountPosition,
+    TAccountVaultA,
+    TAccountVaultB,
+    TAccountOwnerTokenA,
+    TAccountOwnerTokenB,
+    TAccountMintA,
+    TAccountMintB,
+    TAccountTokenProgram
+  >,
   config?: { programAddress?: TProgramAddress },
 ): WithdrawInstruction<
   TProgramAddress,
-  TAccountSigner,
-  TAccountVault,
-  TAccountSystemProgram
+  TAccountOwner,
+  TAccountPosition,
+  TAccountVaultA,
+  TAccountVaultB,
+  TAccountOwnerTokenA,
+  TAccountOwnerTokenB,
+  TAccountMintA,
+  TAccountMintB,
+  TAccountTokenProgram
 > {
   // Program address.
   const programAddress = config?.programAddress ?? VAULT_PROGRAM_ADDRESS;
 
   // Original accounts.
   const originalAccounts = {
-    signer: { value: input.signer ?? null, isWritable: true },
-    vault: { value: input.vault ?? null, isWritable: true },
-    systemProgram: { value: input.systemProgram ?? null, isWritable: false },
+    owner: { value: input.owner ?? null, isWritable: false },
+    position: { value: input.position ?? null, isWritable: false },
+    vaultA: { value: input.vaultA ?? null, isWritable: true },
+    vaultB: { value: input.vaultB ?? null, isWritable: true },
+    ownerTokenA: { value: input.ownerTokenA ?? null, isWritable: true },
+    ownerTokenB: { value: input.ownerTokenB ?? null, isWritable: true },
+    mintA: { value: input.mintA ?? null, isWritable: false },
+    mintB: { value: input.mintB ?? null, isWritable: false },
+    tokenProgram: { value: input.tokenProgram ?? null, isWritable: false },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
     ResolvedAccount
   >;
 
+  // Original args.
+  const args = { ...input };
+
   // Resolve default values.
-  if (!accounts.systemProgram.value) {
-    accounts.systemProgram.value =
-      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  if (!accounts.tokenProgram.value) {
+    accounts.tokenProgram.value =
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
 
   const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
   return Object.freeze({
     accounts: [
-      getAccountMeta(accounts.signer),
-      getAccountMeta(accounts.vault),
-      getAccountMeta(accounts.systemProgram),
+      getAccountMeta(accounts.owner),
+      getAccountMeta(accounts.position),
+      getAccountMeta(accounts.vaultA),
+      getAccountMeta(accounts.vaultB),
+      getAccountMeta(accounts.ownerTokenA),
+      getAccountMeta(accounts.ownerTokenB),
+      getAccountMeta(accounts.mintA),
+      getAccountMeta(accounts.mintB),
+      getAccountMeta(accounts.tokenProgram),
     ],
-    data: getWithdrawInstructionDataEncoder().encode({}),
+    data: getWithdrawInstructionDataEncoder().encode(
+      args as WithdrawInstructionDataArgs,
+    ),
     programAddress,
   } as WithdrawInstruction<
     TProgramAddress,
-    TAccountSigner,
-    TAccountVault,
-    TAccountSystemProgram
+    TAccountOwner,
+    TAccountPosition,
+    TAccountVaultA,
+    TAccountVaultB,
+    TAccountOwnerTokenA,
+    TAccountOwnerTokenB,
+    TAccountMintA,
+    TAccountMintB,
+    TAccountTokenProgram
   >);
 }
 
@@ -237,9 +400,15 @@ export type ParsedWithdrawInstruction<
 > = {
   programAddress: Address<TProgram>;
   accounts: {
-    signer: TAccountMetas[0];
-    vault: TAccountMetas[1];
-    systemProgram: TAccountMetas[2];
+    owner: TAccountMetas[0];
+    position: TAccountMetas[1];
+    vaultA: TAccountMetas[2];
+    vaultB: TAccountMetas[3];
+    ownerTokenA: TAccountMetas[4];
+    ownerTokenB: TAccountMetas[5];
+    mintA: TAccountMetas[6];
+    mintB: TAccountMetas[7];
+    tokenProgram: TAccountMetas[8];
   };
   data: WithdrawInstructionData;
 };
@@ -252,7 +421,7 @@ export function parseWithdrawInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedWithdrawInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 3) {
+  if (instruction.accounts.length < 9) {
     // TODO: Coded error.
     throw new Error("Not enough accounts");
   }
@@ -265,9 +434,15 @@ export function parseWithdrawInstruction<
   return {
     programAddress: instruction.programAddress,
     accounts: {
-      signer: getNextAccount(),
-      vault: getNextAccount(),
-      systemProgram: getNextAccount(),
+      owner: getNextAccount(),
+      position: getNextAccount(),
+      vaultA: getNextAccount(),
+      vaultB: getNextAccount(),
+      ownerTokenA: getNextAccount(),
+      ownerTokenB: getNextAccount(),
+      mintA: getNextAccount(),
+      mintB: getNextAccount(),
+      tokenProgram: getNextAccount(),
     },
     data: getWithdrawInstructionDataDecoder().decode(instruction.data),
   };

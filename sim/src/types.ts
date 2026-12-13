@@ -1,19 +1,18 @@
 export interface PriceTick {
   timestamp: string;
   SOL: number;
-  GOLD: number;
 }
 
 export interface TokenInfo {
-  symbol: "USDC" | "mSOL" | "mGOLD";
+  symbol: "USDC" | "WSOL";
   mint: string;
   decimals: number;
   arbAta: string;
 }
 
 export interface PoolConfig {
-  name: "mSOL/USDC" | "mGOLD/USDC";
-  baseSymbol: "mSOL" | "mGOLD";
+  name: "WSOL/USDC";
+  baseSymbol: "WSOL";
   quoteSymbol: "USDC";
   ammConfig: string;
   authority: string;
@@ -32,6 +31,6 @@ export interface SimState {
   createdAt: string;
   adminPubkey: string;
   arbBotPubkey: string;
-  tokens: Record<"USDC" | "mSOL" | "mGOLD", TokenInfo>;
-  pools: Record<"mSOL/USDC" | "mGOLD/USDC", PoolConfig>;
+  tokens: Record<"USDC" | "WSOL", TokenInfo>;
+  pools: Record<"WSOL/USDC", PoolConfig>;
 }

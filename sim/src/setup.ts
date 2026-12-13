@@ -4,14 +4,14 @@ import {
   Keypair,
   LAMPORTS_PER_SOL,
   PublicKey,
+  SystemProgram,
   Transaction,
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import {
-  createMint,
+  createSyncNativeInstruction,
   getAssociatedTokenAddressSync,
   getOrCreateAssociatedTokenAccount,
-  mintTo,
 } from "@solana/spl-token";
 import { parse } from "csv-parse/sync";
 import {
@@ -19,6 +19,8 @@ import {
   PATHS,
   RPC_URL,
   TOKEN_DECIMALS,
+  USDC_MINT,
+  WSOL_MINT,
 } from "./config.js";
 import {
   buildInitializeIx,
@@ -43,9 +45,78 @@ async function airdropIfNeeded(
   minSol: number
 ): Promise<void> {
   const balance = await connection.getBalance(pubkey);
-  if (balance >= minSol * LAMPORTS_PER_SOL) return;
-  const sig = await connection.requestAirdrop(pubkey, minSol * LAMPORTS_PER_SOL);
+  const targetLamports = Math.ceil(minSol) * LAMPORTS_PER_SOL;
+  if (balance >= targetLamports) return;
+  const amount = Math.max(targetLamports - balance, LAMPORTS_PER_SOL);
+  const sig = await connection.requestAirdrop(pubkey, amount);
   await connection.confirmTransaction(sig, "confirmed");
+}
+
+async function setTokenAccountViaSurfpool(
+  rpcUrl: string,
+  owner: PublicKey,
+  mint: PublicKey,
+  amountRaw: bigint
+): Promise<PublicKey> {
+  const response = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "surfnet_setTokenAccount",
+      params: [
+        owner.toBase58(),
+        mint.toBase58(),
+        {
+          amount: Number(amountRaw),
+          state: "initialized",
+        },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      `surfnet_setTokenAccount HTTP error: ${response.status} ${response.statusText}`
+    );
+  }
+  const json = (await response.json()) as { error?: { message?: string } };
+  if (json.error) {
+    throw new Error(
+      `surfnet_setTokenAccount RPC error: ${json.error.message ?? JSON.stringify(json.error)}`
+    );
+  }
+
+  return getAssociatedTokenAddressSync(mint, owner);
+}
+
+async function wrapSol(
+  connection: Connection,
+  payer: Keypair,
+  owner: PublicKey,
+  amountLamports: bigint
+): Promise<PublicKey> {
+  const ata = await getOrCreateAssociatedTokenAccount(
+    connection,
+    payer,
+    WSOL_MINT,
+    owner
+  );
+
+  const tx = new Transaction().add(
+    SystemProgram.transfer({
+      fromPubkey: payer.publicKey,
+      toPubkey: ata.address,
+      lamports: amountLamports,
+    }),
+    createSyncNativeInstruction(ata.address)
+  );
+  await sendAndConfirmTransaction(connection, tx, [payer], {
+    commitment: "confirmed",
+  });
+
+  return ata.address;
 }
 
 function readFirstPriceTick(): PriceTick {
@@ -53,7 +124,7 @@ function readFirstPriceTick(): PriceTick {
   const rows = parse(csvRaw, {
     columns: true,
     skip_empty_lines: true,
-  }) as Array<{ timestamp: string; SOL: string; GOLD: string }>;
+  }) as Array<{ timestamp: string; SOL: string }>;
 
   if (rows.length === 0) {
     throw new Error(`No price rows found in ${PATHS.pricesCsv}`);
@@ -61,108 +132,95 @@ function readFirstPriceTick(): PriceTick {
   return {
     timestamp: rows[0].timestamp,
     SOL: Number(rows[0].SOL),
-    GOLD: Number(rows[0].GOLD),
   };
 }
 
-async function createAndFundPool(params: {
+async function createAndFundWsolUsdcPool(params: {
   connection: Connection;
   admin: Keypair;
-  name: "mSOL/USDC" | "mGOLD/USDC";
-  baseSymbol: "mSOL" | "mGOLD";
-  baseMint: PublicKey;
-  baseDecimals: number;
-  quoteMint: PublicKey;
-  quoteDecimals: number;
   initialPrice: number;
 }): Promise<PoolConfig> {
-  const {
-    connection,
-    admin,
-    name,
-    baseSymbol,
-    baseMint,
-    baseDecimals,
-    quoteMint,
-    quoteDecimals,
-    initialPrice,
-  } = params;
+  const { connection, admin, initialPrice } = params;
 
-  const [token0Mint, token1Mint] = sortMints(baseMint, quoteMint);
-  const baseIsToken0 = token0Mint.equals(baseMint);
+  const [token0Mint, token1Mint] = sortMints(WSOL_MINT, USDC_MINT);
+  const baseIsToken0 = token0Mint.equals(WSOL_MINT);
 
-  const ammConfig = deriveAmmConfig(0);
-  const pdas = derivePoolPdas(token0Mint, token1Mint, ammConfig);
+  let ammConfig = deriveAmmConfig(0);
+  let pdas = derivePoolPdas(token0Mint, token1Mint, ammConfig);
+  let foundFreeSlot = false;
 
-  const quoteHuman = INITIAL_QUOTE_LIQUIDITY_USDC;
-  const baseHuman = quoteHuman / initialPrice;
+  for (let idx = 0; idx <= 20; idx++) {
+    const candidateConfig = deriveAmmConfig(idx);
+    const configInfo = await connection.getAccountInfo(candidateConfig);
+    if (!configInfo) continue;
 
-  const baseRaw = toRawAmount(baseHuman, baseDecimals);
-  const quoteRaw = toRawAmount(quoteHuman, quoteDecimals);
+    const candidatePdas = derivePoolPdas(token0Mint, token1Mint, candidateConfig);
+    const poolInfo = await connection.getAccountInfo(candidatePdas.poolState);
+    if (!poolInfo) {
+      ammConfig = candidateConfig;
+      pdas = candidatePdas;
+      foundFreeSlot = true;
+      console.log(`Using Raydium ammConfig index ${idx} (${ammConfig.toBase58()})`);
+      break;
+    }
+  }
 
-  const initAmount0 = baseIsToken0 ? baseRaw : quoteRaw;
-  const initAmount1 = baseIsToken0 ? quoteRaw : baseRaw;
+  if (!foundFreeSlot) {
+    console.log(
+      `No free ammConfig slot found; reusing existing WSOL/USDC pool (${pdas.poolState.toBase58()})`
+    );
+  } else {
+    const quoteHuman = INITIAL_QUOTE_LIQUIDITY_USDC;
+    const baseHuman = quoteHuman / initialPrice;
 
-  const creatorToken0Ata = await getOrCreateAssociatedTokenAccount(
-    connection,
-    admin,
-    token0Mint,
-    admin.publicKey
-  );
-  const creatorToken1Ata = await getOrCreateAssociatedTokenAccount(
-    connection,
-    admin,
-    token1Mint,
-    admin.publicKey
-  );
+    const baseRaw = toRawAmount(baseHuman, TOKEN_DECIMALS.WSOL);
+    const quoteRaw = toRawAmount(quoteHuman, TOKEN_DECIMALS.USDC);
 
-  await mintTo(
-    connection,
-    admin,
-    token0Mint,
-    creatorToken0Ata.address,
-    admin,
-    initAmount0
-  );
-  await mintTo(
-    connection,
-    admin,
-    token1Mint,
-    creatorToken1Ata.address,
-    admin,
-    initAmount1
-  );
+    const initAmount0 = baseIsToken0 ? baseRaw : quoteRaw;
+    const initAmount1 = baseIsToken0 ? quoteRaw : baseRaw;
 
-  const creatorLpToken = getAssociatedTokenAddressSync(
-    pdas.lpMint,
-    admin.publicKey
-  );
+    const creatorWsolAta = await wrapSol(connection, admin, admin.publicKey, baseRaw);
+    const creatorUsdcAta = await setTokenAccountViaSurfpool(
+      RPC_URL,
+      admin.publicKey,
+      USDC_MINT,
+      quoteRaw
+    );
 
-  const ix = buildInitializeIx({
-    creator: admin.publicKey,
-    pdas,
-    token0Mint,
-    token1Mint,
-    creatorToken0: creatorToken0Ata.address,
-    creatorToken1: creatorToken1Ata.address,
-    creatorLpToken,
-    initAmount0,
-    initAmount1,
-    openTime: 0n,
-  });
+    const creatorToken0 = baseIsToken0 ? creatorWsolAta : creatorUsdcAta;
+    const creatorToken1 = baseIsToken0 ? creatorUsdcAta : creatorWsolAta;
 
-  const tx = new Transaction().add(ix);
-  const sig = await sendAndConfirmTransaction(connection, tx, [admin], {
-    commitment: "confirmed",
-  });
+    const creatorLpToken = getAssociatedTokenAddressSync(
+      pdas.lpMint,
+      admin.publicKey
+    );
 
-  console.log(
-    `Initialized ${name} pool (${pdas.poolState.toBase58()}) at ${initialPrice.toFixed(2)} USDC | tx=${sig}`
-  );
+    const ix = buildInitializeIx({
+      creator: admin.publicKey,
+      pdas,
+      token0Mint,
+      token1Mint,
+      creatorToken0,
+      creatorToken1,
+      creatorLpToken,
+      initAmount0,
+      initAmount1,
+      openTime: 0n,
+    });
+
+    const tx = new Transaction().add(ix);
+    const sig = await sendAndConfirmTransaction(connection, tx, [admin], {
+      commitment: "confirmed",
+    });
+
+    console.log(
+      `Initialized WSOL/USDC pool (${pdas.poolState.toBase58()}) at ${initialPrice.toFixed(2)} USDC | tx=${sig}`
+    );
+  }
 
   return {
-    name,
-    baseSymbol,
+    name: "WSOL/USDC",
+    baseSymbol: "WSOL",
     quoteSymbol: "USDC",
     ammConfig: ammConfig.toBase58(),
     authority: pdas.authority.toBase58(),
@@ -182,99 +240,57 @@ async function main(): Promise<void> {
   const admin = loadKeypair(PATHS.adminKeypair);
   const arbBot = loadKeypair(PATHS.arbBotKeypair);
 
-  console.log(`Connecting to Surfpool at ${RPC_URL}...`);
-  await airdropIfNeeded(connection, admin.publicKey, 20);
-  await airdropIfNeeded(connection, arbBot.publicKey, 10);
-
-  const usdcMint = await createMint(
-    connection,
-    admin,
-    admin.publicKey,
-    null,
-    TOKEN_DECIMALS.USDC
-  );
-  const mSolMint = await createMint(
-    connection,
-    admin,
-    admin.publicKey,
-    null,
-    TOKEN_DECIMALS.mSOL
-  );
-  const mGoldMint = await createMint(
-    connection,
-    admin,
-    admin.publicKey,
-    null,
-    TOKEN_DECIMALS.mGOLD
-  );
-
-  console.log(`Created mints:
-  USDC:  ${usdcMint.toBase58()}
-  mSOL:  ${mSolMint.toBase58()}
-  mGOLD: ${mGoldMint.toBase58()}`);
-
   const tick0 = readFirstPriceTick();
-  console.log(`Seeding pools from tick 0 (${tick0.timestamp}): SOL=${tick0.SOL}, GOLD=${tick0.GOLD}`);
+  const initialPoolWsol = INITIAL_QUOTE_LIQUIDITY_USDC / tick0.SOL;
+  const arbWsolHuman = 200_000;
+  const arbUsdcHuman = 10_000_000;
 
-  const solPool = await createAndFundPool({
+  console.log(`Connecting to Surfpool at ${RPC_URL}...`);
+  await airdropIfNeeded(
+    connection,
+    admin.publicKey,
+    initialPoolWsol + arbWsolHuman + 50
+  );
+  await airdropIfNeeded(connection, arbBot.publicKey, 20);
+
+  console.log(`Using mints:
+  WSOL: ${WSOL_MINT.toBase58()}
+  USDC: ${USDC_MINT.toBase58()}`);
+  console.log(`Seeding WSOL/USDC pool from tick 0 (${tick0.timestamp}): SOL=${tick0.SOL}`);
+
+  const solPool = await createAndFundWsolUsdcPool({
     connection,
     admin,
-    name: "mSOL/USDC",
-    baseSymbol: "mSOL",
-    baseMint: mSolMint,
-    baseDecimals: TOKEN_DECIMALS.mSOL,
-    quoteMint: usdcMint,
-    quoteDecimals: TOKEN_DECIMALS.USDC,
     initialPrice: tick0.SOL,
   });
 
-  const goldPool = await createAndFundPool({
+  const arbUsdcAta = await setTokenAccountViaSurfpool(
+    RPC_URL,
+    arbBot.publicKey,
+    USDC_MINT,
+    toRawAmount(arbUsdcHuman, TOKEN_DECIMALS.USDC)
+  );
+  const arbWsolAta = await wrapSol(
     connection,
     admin,
-    name: "mGOLD/USDC",
-    baseSymbol: "mGOLD",
-    baseMint: mGoldMint,
-    baseDecimals: TOKEN_DECIMALS.mGOLD,
-    quoteMint: usdcMint,
-    quoteDecimals: TOKEN_DECIMALS.USDC,
-    initialPrice: tick0.GOLD,
-  });
+    arbBot.publicKey,
+    toRawAmount(arbWsolHuman, TOKEN_DECIMALS.WSOL)
+  );
 
-  // Fund arbBot with generous inventory in all 3 tokens
-  const arbFunding: Array<{
-    symbol: "USDC" | "mSOL" | "mGOLD";
-    mint: PublicKey;
-    decimals: number;
-    amountHuman: number;
-  }> = [
-    { symbol: "USDC", mint: usdcMint, decimals: TOKEN_DECIMALS.USDC, amountHuman: 10_000_000 },
-    { symbol: "mSOL", mint: mSolMint, decimals: TOKEN_DECIMALS.mSOL, amountHuman: 200_000 },
-    { symbol: "mGOLD", mint: mGoldMint, decimals: TOKEN_DECIMALS.mGOLD, amountHuman: 5_000 },
-  ];
-
-  const tokens = {} as Record<"USDC" | "mSOL" | "mGOLD", TokenInfo>;
-  for (const item of arbFunding) {
-    const ata = await getOrCreateAssociatedTokenAccount(
-      connection,
-      admin,
-      item.mint,
-      arbBot.publicKey
-    );
-    await mintTo(
-      connection,
-      admin,
-      item.mint,
-      ata.address,
-      admin,
-      toRawAmount(item.amountHuman, item.decimals)
-    );
-    tokens[item.symbol] = {
-      symbol: item.symbol,
-      mint: item.mint.toBase58(),
-      decimals: item.decimals,
-      arbAta: ata.address.toBase58(),
-    };
-  }
+  const tokens: Record<"USDC" | "WSOL", TokenInfo> = {
+    USDC: {
+      symbol: "USDC",
+      mint: USDC_MINT.toBase58(),
+      decimals: TOKEN_DECIMALS.USDC,
+      arbAta: arbUsdcAta.toBase58(),
+    },
+    WSOL: {
+      symbol: "WSOL",
+      mint: WSOL_MINT.toBase58(),
+      decimals: TOKEN_DECIMALS.WSOL,
+      arbAta: arbWsolAta.toBase58(),
+    },
+  };
 
   const state: SimState = {
     rpcUrl: RPC_URL,
@@ -283,8 +299,7 @@ async function main(): Promise<void> {
     arbBotPubkey: arbBot.publicKey.toBase58(),
     tokens,
     pools: {
-      "mSOL/USDC": solPool,
-      "mGOLD/USDC": goldPool,
+      "WSOL/USDC": solPool,
     },
   };
 

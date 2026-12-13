@@ -6,5 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
-export * from "./deposit";
+export * from "./closePosition";
+export * from "./openPosition";
+export * from "./rebalance";
 export * from "./withdraw";
